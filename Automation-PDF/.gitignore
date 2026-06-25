@@ -1,0 +1,88 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+pip-wheel-metadata/
+share/python-wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+MANIFEST
+
+# Virtual environments
+venv/
+.venv/
+env/
+ENV/
+env.bak/
+venv.bak/
+
+# IDEs
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+*.sublime-project
+*.sublime-workspace
+
+# Project specific
+temp_pdfs/*
+!temp_pdfs/.gitkeep
+output/*
+!output/.gitkeep
+*.log
+*.xlsx
+*.pdf
+fir_processing.log*
+
+# OS
+Thumbs.db
+.DS_Store
+.AppleDouble
+.LSOverride
+
+# Testing
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Environment
+.env
+.env.local
+
+# Archive (debug/temp files moved here during cleanup)
+archive/
+
+# Tesseract / training binaries (not source code)
+*.exe
+*.1.html
+tessdata/
+*.html
+
+# Misc artefacts generated during development
+*.txt
+*.csv
+!requirements.txt
+doc/
+samples/
+
+# Input link files (environment-specific, not committed)
+input/*
+!input/.gitignore
+!input/.gitkeep
