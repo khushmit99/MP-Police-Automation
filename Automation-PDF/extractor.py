@@ -47,16 +47,48 @@ except ImportError:
 
 try:
     import pytesseract
+    import shutil as _shutil
     import os as _os
+    from pathlib import Path as _Path
 
-    _TESSERACT_CANDIDATES = [
-        r"C:\Program Files\Tesseract-OCR\tesseract.exe",
-        r"C:\Program Files (x86)\Tesseract-OCR\tesseract.exe",
-    ]
-    for _tess_path in _TESSERACT_CANDIDATES:
-        if _os.path.isfile(_tess_path):
-            pytesseract.pytesseract.tesseract_cmd = _tess_path
-            break
+    def _find_tesseract() -> str:
+        """
+        Locate the Tesseract executable using four strategies (in priority order):
+          1. TESSERACT_CMD environment variable
+          2. System PATH (shutil.which)
+          3. <project-root>/tesseract/tesseract.exe  (bundled / local install)
+          4. Default Windows installation directories
+        Returns the path string if found, empty string otherwise.
+        """
+        # 1. Environment variable
+        env_cmd = _os.environ.get("TESSERACT_CMD", "").strip()
+        if env_cmd and _os.path.isfile(env_cmd):
+            return env_cmd
+
+        # 2. System PATH
+        which_cmd = _shutil.which("tesseract") or _shutil.which("tesseract.exe")
+        if which_cmd:
+            return which_cmd
+
+        # 3. Project-local bundle  (PROJECT_ROOT/tesseract/tesseract.exe)
+        _project_root = _Path(__file__).resolve().parent
+        _local = _project_root / "tesseract" / "tesseract.exe"
+        if _local.is_file():
+            return str(_local)
+
+        # 4. Default Windows installation directories
+        for _dir in ("PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA"):
+            _base = _os.environ.get(_dir, "")
+            if _base:
+                _candidate = _Path(_base) / "Tesseract-OCR" / "tesseract.exe"
+                if _candidate.is_file():
+                    return str(_candidate)
+
+        return ""
+
+    _tess_cmd = _find_tesseract()
+    if _tess_cmd:
+        pytesseract.pytesseract.tesseract_cmd = _tess_cmd
 
     pytesseract.get_tesseract_version()
     OCR_AVAILABLE = True
@@ -1355,6 +1387,20 @@ class FIRDataExtractor:
         except Exception as e:
             print(f"FIELD: Accident Date | FAIL | ERROR: {str(e)[:100]}")
 
+        # Extract Accident Time From / To (Point 3 — new additive fields)
+        try:
+            self._extract_accident_times()
+        except Exception as e:
+            print(f"FIELD: Accident Time From/To | FAIL | ERROR: {str(e)[:100]}")
+            logger.warning(f"_extract_accident_times failed: {e}")
+
+        # Extract all unique vehicle numbers (new additive field)
+        try:
+            self._extract_all_vehicle_numbers()
+        except Exception as e:
+            print(f"FIELD: All Vehicle Numbers | FAIL | ERROR: {str(e)[:100]}")
+            logger.warning(f"_extract_all_vehicle_numbers failed: {e}")
+
         logger.debug(f"Extracted label-based fields: {self.extracted_data}")
 
         # Extract new fields: complainant / IO (Point 6, 12, 13)
@@ -1473,7 +1519,8 @@ class FIRDataExtractor:
         # Never apply garble detection to these.
         structured_fields = {
             'fir_no', 'fir_number', 'year',
-            'ipc_section', 'fir_date', 'accident_date', 'vehicle_number'
+            'ipc_section', 'fir_date', 'accident_date', 'vehicle_number',
+            'accident_time_from', 'accident_time_to'
         }
 
         if field in structured_fields:
@@ -2238,6 +2285,7 @@ class FIRDataExtractor:
             vehicles = find_all_vehicle_numbers_multi(full_text) or find_all_vehicle_numbers(full_text)
             if vehicles:
                 data["vehicle_number"] = vehicles[0]
+                data["all_vehicle_numbers"] = vehicles
 
             return data
         except Exception as e:
@@ -2324,9 +2372,12 @@ class FIRDataExtractor:
         print("Police Station Name:", self.extracted_data.get("police_station_name", ""))
         print("FIR No:", self.extracted_data.get("fir_no", ""))
         print("Vehicle Number:", self.extracted_data.get("vehicle_number", ""))
+        print("All Vehicle Numbers:", self.extracted_data.get("all_vehicle_numbers", []))
         print("IPC:", self.extracted_data.get("ipc_section", ""))
         print("FIR Date:", self.extracted_data.get("fir_date", ""))
         print("Accident Date:", self.extracted_data.get("accident_date", ""))
+        print("Accident Time From:", self.extracted_data.get("accident_time_from", ""))
+        print("Accident Time To:", self.extracted_data.get("accident_time_to", ""))
         print("District:", self.extracted_data.get("district", ""))
         print("--- New Fields ---")
         print("Complainant Name:", self.extracted_data.get("complainant_informant_name", ""))
@@ -2338,6 +2389,157 @@ class FIRDataExtractor:
         print("IO Badge No:", self.extracted_data.get("io_badge_no", ""))
         print("=================================\n")
     # ============================================================
+
+    # ------------------------------------------------------------------
+    # New field extraction: Accident Time From / To (Point 3)
+    # ------------------------------------------------------------------
+
+    def _extract_accident_times(self) -> None:
+        """
+        Extract Accident Time From and Accident Time To from Point 3
+        (Occurrence of Offence) in self.full_text.
+
+        Expected PDF layout (either English or Hindi labels):
+
+            Time From (समय से):   07:00
+            Time To   (समय तक):   07:20
+
+        Stores HH:MM strings exactly as they appear.  Leaves fields blank
+        when not found.  Never introduces a new PDF read or OCR pass.
+        """
+        # Step 1: Gather the text sources in priority order
+        sources = []
+        
+        # Source 1: Text Layer (PyMuPDF)
+        pymupdf_page1 = ""
+        if PYMUPDF_AVAILABLE and self.source_pdf_path:
+            try:
+                doc = fitz.open(self.source_pdf_path)
+                if len(doc) > 0:
+                    pymupdf_page1 = doc[0].get_text("text") or ""
+                doc.close()
+            except Exception:
+                pass
+        if pymupdf_page1:
+            sources.append((pymupdf_page1, "TEXT_LAYER"))
+            
+        # Source 2: pdfplumber text
+        pdfplumber_page1 = ""
+        if hasattr(self, "pages_text_list") and self.pages_text_list:
+            pdfplumber_page1 = self.pages_text_list[0]
+        elif PDFPLUMBER_AVAILABLE and self.source_pdf_path:
+            try:
+                import pdfplumber
+                with pdfplumber.open(self.source_pdf_path) as pdf:
+                    if len(pdf.pages) > 0:
+                        pdfplumber_page1 = pdf.pages[0].extract_text() or ""
+            except Exception:
+                pass
+        if pdfplumber_page1:
+            sources.append((pdfplumber_page1, "PDFPLUMBER"))
+            
+        # Source 3: Existing OCR text
+        ocr_text = self.page1_ocr_text or ""
+        if ocr_text:
+            sources.append((ocr_text, "OCR"))
+
+        TIME_FROM_PATTERNS = [
+            r"Time\s+From",
+            r"समय\s+से",
+            r"समयसे",
+            r"Date\s+from",
+            r"Period\s+from",
+        ]
+
+        TIME_TO_PATTERNS = [
+            r"Time\s+To",
+            r"समय\s+तक",
+            r"समयतक",
+            r"Date\s+to",
+            r"Period\s+to",
+        ]
+
+        def extract_time_for_patterns(text: str, label_patterns: List[str]) -> str:
+            cleaned = normalize_digits(text)
+            cleaned = re.sub(r'[^\S\n]+', ' ', cleaned)
+            for pat in label_patterns:
+                for m in re.finditer(pat, cleaned, re.IGNORECASE):
+                    start_idx = m.end()
+                    sub = cleaned[start_idx : start_idx + 80]
+                    time_match = re.search(r'\b(\d{1,2})\s*:\s*(\d{2})\b', sub)
+                    if time_match:
+                        hh, mm = int(time_match.group(1)), int(time_match.group(2))
+                        if 0 <= hh <= 23 and 0 <= mm <= 59:
+                            return f"{hh:02d}:{mm:02d}"
+            return ""
+
+        time_from = ""
+        time_from_source = "BLANK"
+        for text_content, src in sources:
+            time_val = extract_time_for_patterns(text_content, TIME_FROM_PATTERNS)
+            if time_val:
+                time_from = time_val
+                time_from_source = src
+                break
+
+        time_to = ""
+        time_to_source = "BLANK"
+        for text_content, src in sources:
+            time_val = extract_time_for_patterns(text_content, TIME_TO_PATTERNS)
+            if time_val:
+                time_to = time_val
+                time_to_source = src
+                break
+
+        # ── Store results ────────────────────────────────────────────────────
+        self._set_field('accident_time_from', time_from, 0.90 if time_from else 0.0)
+        self._set_field('accident_time_to',   time_to,   0.90 if time_to   else 0.0)
+
+        # Print debug labels as required by spec:
+        print(f"ACCIDENT_TIME_FROM_SOURCE:\n{time_from_source}")
+        print(f"ACCIDENT_TIME_TO_SOURCE:\n{time_to_source}")
+
+        if time_from or time_to:
+            logger.info("Accident Time From: %s | Accident Time To: %s", time_from, time_to)
+            print(f"FIELD: Accident Time From: {time_from!r} | Accident Time To: {time_to!r}")
+        else:
+            logger.debug("Accident Time From/To: not found in text")
+            print("FIELD: Accident Time From/To | NOT FOUND")
+
+    # ------------------------------------------------------------------
+    # New field extraction: all unique vehicle numbers
+    # ------------------------------------------------------------------
+
+    def _extract_all_vehicle_numbers(self) -> None:
+        """
+        Collect ALL unique vehicle registration numbers found anywhere in the
+        full PDF text.  Uses the existing find_all_vehicle_numbers_multi and
+        find_all_vehicle_numbers helpers (no new regex).
+
+        Preserves appearance order and removes duplicates.
+        The existing 'vehicle_number' field (primary vehicle) is not modified.
+        Results are stored in self.extracted_data['all_vehicle_numbers'].
+        """
+        text = self.full_text or ""
+
+        # Primary: multi-strategy finder
+        vehicles = find_all_vehicle_numbers_multi(text)
+        # Fallback: single-strategy finder (additive — never replaces primary)
+        if not vehicles:
+            vehicles = find_all_vehicle_numbers(text)
+
+        # Deduplicate preserving order (helpers may already do this, but be safe)
+        seen: set = set()
+        unique_vehicles: list = []
+        for v in (vehicles or []):
+            if v and v not in seen:
+                seen.add(v)
+                unique_vehicles.append(v)
+
+        self.extracted_data['all_vehicle_numbers'] = unique_vehicles
+
+        logger.info("All vehicle numbers found: %s", unique_vehicles)
+        print(f"FIELD: All Vehicle Numbers: {unique_vehicles}")
 
     # ------------------------------------------------------------------
     # New field extraction: complainant / IO fields (Point 6, 12, 13)
@@ -2368,6 +2570,80 @@ class FIRDataExtractor:
                 v = (v or "").strip()
                 if v:
                     return v
+            return ""
+
+        def parse_io_name(io_block: str) -> str:
+            if not io_block:
+                return ""
+            lines = io_block.splitlines()
+            candidates = []
+            
+            for line in lines:
+                line_clean = line.strip()
+                if not line_clean:
+                    continue
+                # Strip leading labels
+                line_clean = re.sub(
+                    r"^(?:\s*[:\-ः,\s]*)*(?:Name|नाम|of|I\.?O\.?|L\.?O\.?|जांच|अधिकारी|का|नाम|Directed|निर्देशित)+(?:\s*[:\-ः,\s]*)*",
+                    "",
+                    line_clean,
+                    flags=re.IGNORECASE
+                )
+                
+                # Check for terminator symbols
+                terminators = [
+                    r"\bRank\b",
+                    r"\bपद\b",
+                    r"\bNo\b",
+                    r"\bसं\b",
+                    r"\bBadge\b",
+                    r"\bसंख्या\b",
+                    r"\bASI\b",
+                    r"\bSI\b",
+                    r"\bHC\b",
+                    r"\bConstable\b",
+                    r"\bInspector\b",
+                    r"आरक्षक",
+                    r"प्रधान",
+                    r"निरीक्षक",
+                    r"उपनिरीक्षक",
+                    r"सहायक",
+                    r"निर्देशित",
+                    r"जांच",
+                    r"investigation",
+                    r"directed",
+                    r"action",
+                    r"taken",
+                ]
+                
+                end_idx = len(line_clean)
+                for term in terminators:
+                    m = re.search(term, line_clean, re.IGNORECASE)
+                    if m and m.start() < end_idx:
+                        end_idx = m.start()
+                        
+                name_part = line_clean[:end_idx].strip()
+                name_clean = re.sub(r"[^A-Za-z\u0900-\u097f\s\.]", "", name_part)
+                name_clean = re.sub(r"\s+", " ", name_clean).strip()
+                
+                rejected_terms = {
+                    "rank", "no", "badge", "directed", "name", "investigation", "null", "none", "na",
+                    "पद", "सं", "संख्या", "आरक्षक", "प्रधान", "निरीक्षक", "उपनिरीक्षक", "सहायक", "जांच",
+                    "to", "take", "up", "the", "directed name", "directed name of", "directed name of io",
+                    "action", "taken", "police", "station", "district", "court"
+                }
+                
+                if name_clean.lower() in rejected_terms or len(name_clean) < 3:
+                    continue
+                    
+                words = name_clean.split()
+                if len(words) >= 2:
+                    return name_clean
+                elif len(words) == 1:
+                    candidates.append(name_clean)
+                    
+            if candidates:
+                return candidates[0]
             return ""
 
         def _extract_from(source: str) -> dict:
@@ -2462,21 +2738,7 @@ class FIRDataExtractor:
                 result["_io_block_had_cid"] = raw_block_had_cid
 
                 # Robust IO Name extraction:
-                io_name = ""
-                io_name_match = re.search(r"\n\s*([A-Z][A-Z ]{2,})\s*\n", io_block)
-                if io_name_match:
-                    io_name = io_name_match.group(1).strip()
-                else:
-                    io_name_match = re.search(r"\n\s*([A-Z][A-Z ]{2,})(?:\s+[\u0900-\u097f- ]+)?\s*\n", io_block)
-                    if io_name_match:
-                        io_name = io_name_match.group(1).strip()
-                    else:
-                        io_name_match = re.search(r"\b([A-Z][A-Z ]{2,})\b", io_block)
-                        if io_name_match:
-                            candidate = io_name_match.group(1).strip()
-                            if candidate not in ("RANK", "NO", "DIR", "DIRECTED", "NAME", "INVESTIGATION"):
-                                io_name = candidate
-
+                io_name = parse_io_name(io_block)
                 if io_name:
                     result["io_name"] = io_name
 
@@ -2531,12 +2793,41 @@ class FIRDataExtractor:
 
             return result
 
-        # ── Stage 1: extract from full text ─────────────────────────────────
-        extracted = _extract_from(text)
+        # ── Stage 1: extract from all possible text sources ─────────────────
+        pymupdf_text = ""
+        if PYMUPDF_AVAILABLE and self.source_pdf_path:
+            try:
+                doc = fitz.open(self.source_pdf_path)
+                pymupdf_text = "\n".join([page.get_text("text") or "" for page in doc])
+                doc.close()
+            except Exception:
+                pass
+
+        extracted_pymupdf = _extract_from(pymupdf_text) if pymupdf_text else {}
+        extracted_pdfplumber = _extract_from(text) if text else {}
+        extracted_ocr = _extract_from(ocr_text) if ocr_text else {}
+
+        # Merge base fields from pdfplumber first (preserving existing fallback logic)
+        extracted = extracted_pdfplumber.copy()
+
+        # Prioritize IO Name using fallback order
+        io_name = ""
+        io_name_source = "BLANK"
+        if extracted_pymupdf.get("io_name"):
+            io_name = extracted_pymupdf["io_name"]
+            io_name_source = "TEXT_LAYER"
+        elif extracted_pdfplumber.get("io_name"):
+            io_name = extracted_pdfplumber["io_name"]
+            io_name_source = "PDFPLUMBER"
+        elif extracted_ocr.get("io_name"):
+            io_name = extracted_ocr["io_name"]
+            io_name_source = "OCR"
+
+        extracted["io_name"] = io_name
 
         # Check if the extracted rank is corrupted and attempt OCR fallback if possible
         rank_val = extracted.get("io_rank", "")
-        raw_had_cid = extracted.pop("_io_block_had_cid", False)
+        raw_had_cid = extracted_pdfplumber.get("_io_block_had_cid", False)
 
         ocr_io_rank = ""
         io_rank_source = "TEXT_LAYER"
@@ -2557,8 +2848,6 @@ class FIRDataExtractor:
             if io_page_idx == 0:
                 io_ocr_text = self.page1_ocr_text or ""
             elif io_page_idx is not None:
-                # Call _get_targeted_page_ocr on-demand: it checks the cache first,
-                # then renders+OCRs the page and caches it if not already present.
                 io_ocr_text = self._get_targeted_page_ocr(io_page_idx) or ""
 
             if io_ocr_text:
@@ -2575,6 +2864,13 @@ class FIRDataExtractor:
                 if ocr_io_rank and not is_rank_corrupted(ocr_io_rank):
                     extracted["io_rank"] = ocr_io_rank
                     io_rank_source = "OCR"
+                    
+                # Secondary backup for io_name: if we have dynamically run OCR for the rank page,
+                # and name is still missing, we check it without generating a new OCR pass.
+                if not io_name and ocr_extracted.get("io_name"):
+                    io_name = ocr_extracted["io_name"]
+                    io_name_source = "OCR"
+                    extracted["io_name"] = io_name
 
         # Apply final quality check to the final rank before committing
         final_rank = extracted.get("io_rank", "")
@@ -2584,22 +2880,19 @@ class FIRDataExtractor:
                 final_rank = ""
             if is_rank_corrupted(final_rank):
                 final_rank = ""
-        # Cleanup rule 1: strip trailing OCR page-number artifacts (e.g. "आरक्षकर्यवाहक 3")
+        # Cleanup rule 1: strip trailing OCR page-number artifacts
         if final_rank:
             final_rank = re.sub(r"\s+\d{1,2}$", "", final_rank).strip()
 
         extracted["io_rank"] = final_rank
 
         # Fix 6: pull Point-6 missing flag from Stage-1 result
-        pt6_missing = extracted.pop("_pt6_text_missing", True)
-        fic_cid_count = extracted.pop("_fic_cid_count", 0)
+        pt6_missing = extracted_pdfplumber.get("_pt6_text_missing", True)
+        fic_cid_count = extracted_pdfplumber.get("_fic_cid_count", 0)
 
         fic_source = "BLANK"
-        io_source = "BLANK"
         if extracted.get("first_information_contents"):
             fic_source = "TEXT_LAYER"
-        if extracted.get("io_name"):
-            io_source = "TEXT_LAYER"
 
         # Check if we should forcibly try OCR for Point 12 due to heavy CID corruption
         pdf_type = getattr(self, "pdf_type", "NORMAL")
@@ -2656,8 +2949,11 @@ class FIRDataExtractor:
                     self.extraction_notes.append(f"{field} from OCR fallback")
                     if field == "first_information_contents":
                         fic_source = "OCR"
-                    if field in ("io_name", "io_rank", "io_badge_no"):
-                        io_source = "OCR"
+                    if field == "io_name":
+                        io_name_source = "OCR"
+
+        # Align legacy io_source flag with the resolved io_name_source
+        io_source = io_name_source
 
         # ── Commit to extracted_data (only overwrite if currently empty) ─────
         for field in (
@@ -2697,7 +2993,7 @@ class FIRDataExtractor:
                 io_rank_source = "TEXT_LAYER"
         else:
             io_rank_source = "BLANK"
-        print(f"IO_RANK_SOURCE: {io_rank_source}")
+        print(f"IO_NAME_SOURCE:\n{io_name_source}")
         # Store for metrics tracking
         self._io_rank_src_label = io_rank_source
 
@@ -2791,7 +3087,12 @@ class FIRDataExtractor:
             'ipc_section': '',
             'fir_date': '',
             'accident_date': '',
+            # New fields: accident time (Point 3)
+            'accident_time_from': '',
+            'accident_time_to': '',
             'vehicle_number': '',
+            # All unique vehicle numbers found (preserves appearance order)
+            'all_vehicle_numbers': [],
             # New fields: complainant / IO
             'complainant_informant_name': '',
             'complainant_mobile': '',
