@@ -254,7 +254,7 @@ def print_final_rates():
     }
 
     for key, count in SUCCESS_TRACKER.items():
-        rate = (count / SUCCESSFUL_PROCESSED * 100) if SUCCESSFUL_PROCESSED > 0 else 0
+        rate = (count * 100 / SUCCESSFUL_PROCESSED) if SUCCESSFUL_PROCESSED else 0
         print(f"  {display.get(key, key)}: {count}/{SUCCESSFUL_PROCESSED} ({rate:.1f}%)")
 
     print("=" * 70)
