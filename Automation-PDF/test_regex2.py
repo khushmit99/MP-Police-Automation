@@ -1,5 +1,5 @@
 import sys
-sys.path.append(r"c:\Users\Dell\Documents\GitHub\Automation-PDF")
+sys.path.append(str(Path(__file__).resolve().parent))
 from extractor import FIRDataExtractor
 extractor = FIRDataExtractor()
 

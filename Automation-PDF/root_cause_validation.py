@@ -3,12 +3,12 @@ import re
 from pathlib import Path
 
 # Add project root to path
-sys.path.append(r"c:\Users\Dell\Documents\GitHub\Automation-PDF")
+sys.path.append(str(Path(__file__).resolve().parent))
 
 from extractor import FIRDataExtractor
 import pdfplumber
 
-pdf_files = list(Path(r"c:\Users\Dell\Documents\GitHub\Automation-PDF\temp_pdfs").glob("*.pdf"))[:5]
+pdf_files = list(Path(__file__).resolve().parent / "temp_pdfs".glob("*.pdf"))[:5]
 
 if not pdf_files:
     print("No PDFs found!")

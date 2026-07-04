@@ -28,7 +28,7 @@ from openpyxl import load_workbook
 from playwright_downloader import download_firs
 from extractor import FIRDataExtractor
 from excel_writer import create_fir_excel_report
-from config import EXCEL_COLUMNS, EXCEL_OUTPUT_FILE, LOG_FILE
+from config import EXCEL_COLUMNS, EXCEL_OUTPUT_FILE, LOG_FILE, LOG_DIR, LINKS_FILE
 
 # Setup logging
 logging.basicConfig(
@@ -42,8 +42,15 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 # Production paths
-FAILED_LINKS_FILE = Path("logs/failed_links.csv")
-INPUT_LINKS_FILE = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(r"C:\Users\Dell\Documents\GitHub\links.txt")
+# FAILED_LINKS_FILE lives inside the project log directory (portable)
+FAILED_LINKS_FILE = LOG_DIR / "failed_links.csv"
+# INPUT_LINKS_FILE: prefer explicit CLI argument, then the shared links.txt
+BASE_DIR = Path(__file__).resolve().parent
+INPUT_LINKS_FILE = (
+    Path(sys.argv[1]).resolve()
+    if len(sys.argv) > 1
+    else BASE_DIR.parent / "links.txt"
+)
 
 # Success tracking (8 fields)
 SUCCESS_TRACKER = {
@@ -254,8 +261,15 @@ def print_final_rates():
     }
 
     for key, count in SUCCESS_TRACKER.items():
-        rate = (count * 100 / SUCCESSFUL_PROCESSED) if SUCCESSFUL_PROCESSED else 0
-        print(f"  {display.get(key, key)}: {count}/{SUCCESSFUL_PROCESSED} ({rate:.1f}%)")
+
+       if SUCCESSFUL_PROCESSED > 0:
+           
+           # pyrefly: ignore [division-by-zero]
+           rate = (count / SUCCESSFUL_PROCESSED) * 100
+       else:
+           rate = 0
+
+    print(f"  {display.get(key, key)}: {count}/{SUCCESSFUL_PROCESSED} ({rate:.1f}%)")
 
     print("=" * 70)
 
@@ -265,15 +279,50 @@ def load_links() -> List[str]:
     Load FIR links from shared links.txt file.
     Exits if missing or empty.
     """
-    if INPUT_LINKS_FILE.exists():
-        links = [line.strip() for line in INPUT_LINKS_FILE.read_text(encoding="utf-8").splitlines() if line.strip()]
-        if links:
-            logger.info(f"Loaded {len(links)} links from {INPUT_LINKS_FILE.name}.")
-            logger.info("Starting PDF extraction...")
-            return validate_and_deduplicate_links(links)
+    exists = INPUT_LINKS_FILE.exists()
+    size_bytes = 0
+    if exists:
+        try:
+            size_bytes = INPUT_LINKS_FILE.stat().st_size
+        except Exception:
+            pass
 
-    logger.error("No links found in links.txt. Halting PDF extraction pipeline.")
-    sys.exit(1)
+    print("----------------------------------------")
+    print("INPUT LINK FILE")
+    print("----------------------------------------")
+    print()
+    print("Resolved Path:")
+    print(INPUT_LINKS_FILE)
+    print()
+    print("Exists:")
+    print(exists)
+    print()
+    print("Size:")
+    print(f"{size_bytes} bytes")
+    print()
+    print("----------------------------------------")
+
+    if not exists:
+        print("links.txt not found.")
+        sys.exit(1)
+
+    try:
+        content = INPUT_LINKS_FILE.read_text(encoding="utf-8")
+        links = [line.strip() for line in content.splitlines() if line.strip()]
+    except Exception as e:
+        logger.error(f"Error reading file: {e}")
+        sys.exit(1)
+
+    valid_links = validate_and_deduplicate_links(links)
+
+    if not valid_links:
+        print("File exists but contains no valid links.")
+        sys.exit(1)
+
+    print(f"Loaded {len(valid_links)} links.")
+    logger.info(f"Loaded {len(valid_links)} links from {INPUT_LINKS_FILE.name}.")
+    logger.info("Starting PDF extraction...")
+    return valid_links
 
 
 def validate_url(url: str) -> bool:
@@ -368,7 +417,7 @@ async def main():
     
     # Determine input source
     if INPUT_LINKS_FILE.exists() and INPUT_LINKS_FILE.read_text(encoding="utf-8").strip():
-        source = f"input/links.txt"
+        source = str(INPUT_LINKS_FILE)
     else:
         source = "Interactive terminal input"
     
@@ -428,7 +477,7 @@ async def main():
     if not validation_ok:
         raise SystemExit(1)
         
-    summary_csv_path = Path("logs/failure_summary.csv")
+    summary_csv_path = LOG_DIR / "failure_summary.csv"
     if FAILURE_BREAKDOWN:
         sorted_failures = sorted(FAILURE_BREAKDOWN.items(), key=lambda x: x[1], reverse=True)
         with open(summary_csv_path, 'w', newline='', encoding='utf-8') as f:
@@ -478,7 +527,7 @@ async def main():
         "failed_links_output_path": str(Path(FAILED_LINKS_FILE).resolve()),
         "failure_summary_output_path": str(summary_csv_path.resolve()) if FAILURE_BREAKDOWN else None
     }
-    with open(Path("logs/pdf_run_stats.json"), "w") as f:
+    with open(LOG_DIR / "pdf_run_stats.json", "w") as f:
         json.dump(pdf_stats, f)
 
 

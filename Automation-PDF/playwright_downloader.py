@@ -41,6 +41,17 @@ class FIRPDFDownloader:
             logger.info("Playwright browser initialized successfully")
             self.startup_time = time.time() - t0
         except Exception as e:
+            err = str(e).lower()
+            if "executable doesn't exist" in err or "browser" in err and ("not found" in err or "install" in err):
+                print()
+                print("--------------------------------------------------")
+                print("Playwright browsers are not installed.")
+                print("Run one of the following:")
+                print("    python -m playwright install chromium")
+                print("    setup.bat  (installs everything automatically)")
+                print("--------------------------------------------------")
+                print()
+                raise SystemExit(1) from e
             logger.error(f"Failed to initialize Playwright: {e}")
             raise
     

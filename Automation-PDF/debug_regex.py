@@ -3,11 +3,11 @@ import re
 from pathlib import Path
 
 # Add project root to path
-sys.path.append(r"c:\Users\Dell\Documents\GitHub\Automation-PDF")
+sys.path.append(str(Path(__file__).resolve().parent))
 
 from extractor import FIRDataExtractor
 
-pdf_path = r"c:\Users\Dell\Documents\GitHub\Automation-PDF\temp_pdfs\FIR_20260615_165322_IIF1.pdf"
+pdf_path = str(Path(__file__).resolve().parent / "temp_pdfs" / "FIR_20260615_165322_IIF1.pdf")
 extractor = FIRDataExtractor()
 data = extractor.extract_from_pdf(pdf_path)
 

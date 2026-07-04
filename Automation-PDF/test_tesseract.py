@@ -1,11 +1,11 @@
 import sys
-sys.path.append(r"c:\Users\Dell\Documents\GitHub\Automation-PDF")
+sys.path.append(str(Path(__file__).resolve().parent))
 import pytesseract
 from PIL import Image
 import fitz
 import io
 
-pdf_path = r"c:\Users\Dell\Documents\GitHub\Automation-PDF\temp_pdfs\FIR_20260614_183747_IIF1.pdf"
+pdf_path = str(Path(__file__).resolve().parent / "temp_pdfs" / "FIR_20260614_183747_IIF1.pdf")
 doc = fitz.open(pdf_path)
 page = doc[0]
 rect = page.rect

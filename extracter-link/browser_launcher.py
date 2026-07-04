@@ -9,8 +9,14 @@ from typing import Iterable, Optional, Tuple
 from playwright.sync_api import BrowserContext
 
 
-CHROME_PROFILE_DIR = Path(".chrome-profile")
+# Directory that contains this file (extracter-link/).
+_HERE = Path(__file__).resolve().parent
+
+CHROME_PROFILE_DIR = _HERE / ".chrome-profile"
 DEFAULT_PROFILE_NAME = "Default"
+
+# Ensure the profile directory exists so Playwright can use it immediately
+CHROME_PROFILE_DIR.mkdir(parents=True, exist_ok=True)
 
 
 def close_context_gracefully(context: BrowserContext, logger: Optional[logging.Logger] = None) -> None:

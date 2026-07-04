@@ -51,7 +51,7 @@ def generate_run_summary():
     end_time = datetime.now()
     duration_seconds = (end_time - PIPELINE_START_TIME).total_seconds()
     
-    logs_dir = Path("logs")
+    logs_dir = Path(__file__).resolve().parent / "logs"
     logs_dir.mkdir(exist_ok=True)
     summary_file = logs_dir / "run_summary.json"
     
@@ -72,7 +72,11 @@ def generate_run_summary():
         "status": PIPELINE_STATUS
     }
     
-    pdf_stats_file = Path(r"C:\Users\Dell\Documents\GitHub\Automation-PDF\logs\pdf_run_stats.json")
+    # pdf_run_stats.json is written by Automation-PDF/main.py into its logs/ dir.
+    # Resolve relative to this file so the path works from any working directory.
+    _scraper_dir = Path(__file__).resolve().parent
+    _repo_root   = _scraper_dir.parent
+    pdf_stats_file = _repo_root / "Automation-PDF" / "logs" / "pdf_run_stats.json"
     if PIPELINE_MODE == "run-pdf" and pdf_stats_file.exists():
         try:
             with open(pdf_stats_file, "r") as f:
@@ -94,7 +98,10 @@ class FIRScraper:
 
     BASE_URL = "https://citizen.mppolice.gov.in"
     FIR_SEARCH_PATH = "/FirSearch.aspx"
-    LINKS_FILE = r"C:\Users\Dell\Documents\GitHub\links.txt"
+    # Links file lives in the shared input/ folder at the repository root.
+    # Anchored to this file so it works from any working directory.
+    _HERE = Path(__file__).resolve().parent
+    LINKS_FILE = str(_HERE.parent / "input" / "links.txt")
     PROGRESS_FILE = "scraper_progress.json"
 
     def __init__(
@@ -353,6 +360,122 @@ class FIRScraper:
         options = self._select_options(district_select)
         logger.info("[SELECT] District options loaded: %s", len(options))
         return options
+
+    def prompt_for_districts(self, default_district: str = "") -> Tuple[List[Tuple[int, SelectOption]], List[str]]:
+        districts = self.get_districts()
+        if not districts:
+            raise RuntimeError("No districts found in dropdown.")
+
+        print("\nAvailable districts:")
+        for index, district in enumerate(districts, 1):
+            print(f"{index}. {district.label}")
+
+        all_index = len(districts) + 1
+        print(f"{all_index}. ALL DISTRICTS")
+
+        while True:
+            prompt = f"Select district by number, name, or choose {all_index} for ALL DISTRICTS"
+            if default_district:
+                prompt += f" [{default_district}]"
+            choice_str = input(f"{prompt}: ").strip()
+            if not choice_str and default_district:
+                choice_str = default_district
+
+            if not choice_str:
+                print("Input is blank. Please enter at least one district.")
+                continue
+
+            if choice_str.upper() == "ALL" or choice_str == str(all_index):
+                selected = [(i, d) for i, d in enumerate(districts, 1)]
+                return selected, []
+
+            # Check if it is a single district name
+            if "," not in choice_str and " " not in choice_str and not choice_str.isdigit():
+                normalized = choice_str.casefold()
+                found_district = None
+                found_idx = None
+                for idx, district in enumerate(districts, 1):
+                    if normalized in {district.label.casefold(), district.value.casefold()}:
+                        found_district = district
+                        found_idx = idx
+                        break
+                if found_district:
+                    return [(found_idx, found_district)], []
+
+            # Parse comma or space separated district numbers
+            if "," in choice_str:
+                parts = [p.strip() for p in choice_str.split(",") if p.strip()]
+            else:
+                parts = [p.strip() for p in choice_str.split(" ") if p.strip()]
+
+            if not parts:
+                print("Input is blank. Please enter at least one district.")
+                continue
+
+            selected = []
+            warnings = []
+            seen_nums = set()
+
+            for part in parts:
+                if not part.isdigit():
+                    warnings.append(f'"{part}" is invalid.')
+                    continue
+                num = int(part)
+                if num in seen_nums:
+                    warnings.append(f"Duplicate district {num} ignored.")
+                    continue
+                if not (1 <= num <= len(districts)):
+                    warnings.append(f"District {num} does not exist.")
+                    continue
+                
+                seen_nums.add(num)
+                selected.append((num, districts[num - 1]))
+
+            if not selected:
+                print("\nWarnings:")
+                for w in warnings:
+                    print(w)
+                print("No valid districts selected. Please try again.")
+                continue
+
+            return selected, warnings
+
+    def _load_progress(self) -> None:
+        progress_path = Path(self.PROGRESS_FILE)
+        if progress_path.exists():
+            try:
+                with progress_path.open("r", encoding="utf-8") as handle:
+                    data = json.load(handle)
+                    self.progress = data
+                    self.completed_keys = set(data.get("completed_keys", []))
+                    self.is_resume_run = len(self.completed_keys) > 0
+                    logger.info("Loaded progress from %s. Resuming scrape.", self.PROGRESS_FILE)
+            except Exception as e:
+                logger.warning("Failed to load progress file: %s. Starting fresh.", e)
+                self.progress = {}
+                self.completed_keys = set()
+                self.is_resume_run = False
+        else:
+            self.progress = {}
+            self.completed_keys = set()
+            self.is_resume_run = False
+
+    def _save_progress(self) -> None:
+        try:
+            progress_path = Path(self.PROGRESS_FILE)
+            self.progress["completed_keys"] = list(self.completed_keys)
+            self.progress["urls_saved"] = len(self.seen_urls)
+            self.progress["updated_at"] = datetime.now().isoformat(timespec="seconds")
+            with progress_path.open("w", encoding="utf-8") as handle:
+                json.dump(self.progress, handle, indent=2)
+        except Exception as e:
+            logger.error("Failed to save progress: %s", e)
+
+    def _mark_date_done(self, key: str) -> None:
+        self.completed_keys.add(key)
+        self.progress["urls_saved"] = len(self.seen_urls)
+        self.progress["updated_at"] = datetime.now().isoformat(timespec="seconds")
+        self._save_progress()
 
     def prompt_for_district(self, default_district: str = ""):
         districts = self.get_districts()
@@ -968,8 +1091,22 @@ class FIRScraper:
             logger.error("Could not reach FIR search page. Aborting this search.")
             return
 
-        selected_district = self.prompt_for_district(config.get("district", ""))
-        district_choice = "ALL" if selected_district == "ALL" else selected_district.label
+        selected_districts, warnings = self.prompt_for_districts(config.get("district", ""))
+        
+        # Display selected districts list if count > 1
+        if len(selected_districts) > 1:
+            print("\n========================================")
+            print("Selected Districts")
+            print("========================================")
+            for idx, (num, d) in enumerate(selected_districts, 1):
+                print(f"{idx}. District {num}")
+            print("========================================\n")
+            
+            if warnings:
+                print("Warnings:")
+                for w in warnings:
+                    print(w)
+                print()
 
         start_date, end_date = self.prompt_for_dates(
             config.get("start_date", ""),
@@ -981,18 +1118,7 @@ class FIRScraper:
             self._links_handle.close()
             self._links_handle = None
 
-        if district_choice == "ALL":
-            districts_to_process = self.get_districts()
-            print("\n========================================")
-            print("[INFO] ALL DISTRICTS mode selected.")
-            print(f"Processing all {len(districts_to_process)} districts...")
-            print("========================================\n")
-        else:
-            all_districts = self.get_districts()
-            districts_to_process = [d for d in all_districts if d.label == district_choice]
-            if not districts_to_process:
-                logger.error("District '%s' not found in dropdown.", district_choice)
-                return
+        districts_to_process = [d for num, d in selected_districts]
 
         dates = self._date_strings(start_date, end_date)
 
@@ -1059,6 +1185,26 @@ class FIRScraper:
                 while station_index < len(stations):
                     station = stations[station_index]
                     station_index += 1
+
+                    # Resume support: skip already completed station/date combinations
+                    key = f"{district.label}|{station.label}|{date_str}"
+                    if key in self.completed_keys:
+                        cov_searches_executed += 1
+                        cov_stations_processed.add(f"{district.label}|{station.label}")
+                        continue
+
+                    # Multi-district execution progress display
+                    if len(selected_districts) > 1:
+                        dist_num = next((num for num, d in selected_districts if d.label == district.label), 1)
+                        print("========================================")
+                        print(f"District {dist_num} of {len(selected_districts)}\n")
+                        print("District:")
+                        print(f"{district.label}\n")
+                        print("Police Station:")
+                        print(f"{station.label}\n")
+                        print("Date:")
+                        print(f"{date_str}")
+                        print("========================================")
 
                     # Validate station exists before processing; reload with retries if stale
                     current_options = self.get_station_options()
@@ -1136,6 +1282,8 @@ class FIRScraper:
                             if self._save_url(final_url):
                                 print("URL Saved")
                                 saved_this_date += 1
+
+                        self._mark_date_done(key)
                                 
                         station_select = self._station_select()
                         if station_select:
@@ -1182,6 +1330,21 @@ class FIRScraper:
             if district.label not in cov_districts_skipped:
                 cov_districts_completed.add(district.label)
 
+            # Print district complete transition header if count > 1
+            if len(selected_districts) > 1:
+                current_idx = -1
+                for idx, (num, d) in enumerate(selected_districts):
+                    if d.label == district.label:
+                        current_idx = idx
+                        break
+                
+                print("========================================")
+                print(f"District {dist_num} Completed")
+                if current_idx + 1 < len(selected_districts):
+                    next_num = selected_districts[current_idx + 1][0]
+                    print(f"Moving to District {next_num}...")
+                print("========================================")
+
         if self._links_handle:
             self._links_handle.close()
             self._links_handle = None
@@ -1209,66 +1372,63 @@ class FIRScraper:
             status = "FAIL"
             logger.warning("Mismatch: urls_saved_this_search (%d) != new URLs written to file (%d)", self.urls_saved_this_search, new_written)
 
-        print(f"\n{'=' * 40}")
-        print("FINAL SCRAPE SUMMARY")
-        print(f"{'=' * 40}")
-        print(f"Date Range             : {start_date} -> {end_date}")
-        print(f"Districts Processed    : {len(districts_to_process)}")
-        print(f"URLs Saved This Run    : {self.urls_saved_this_search}")
-        print(f"Total Lines in File    : {total_lines}")
-        print(f"Total Unique URLs      : {unique_lines}")
-        print(f"Duplicate Lines        : {duplicate_lines}")
-        print(f"In-Memory URL Count    : {len(self.seen_urls)}")
-        print(f"Status                 : {status}")
-        print(f"{'=' * 40}\n")
-
-        final_processed_stations = len(cov_stations_processed - cov_stations_skipped)
-        expected_searches = final_processed_stations * len(dates)
-        completed_searches = cov_searches_executed
-        skipped_searches = expected_searches - completed_searches
-        unique_urls_saved = self.urls_saved_this_search
-
-        # --- CONSISTENCY CHECKS ---
-        accounting_ok = (completed_searches + skipped_searches == expected_searches)
-        url_ok = (unique_urls_saved <= cov_urls_collected)
-
-        # --- COVERAGE PERCENTAGE ---
-        if expected_searches > 0:
-            coverage_pct = round(completed_searches / expected_searches * 100, 2)
+        if len(selected_districts) > 1:
+            print(f"\n{'=' * 40}")
+            print("SCRAPE SUMMARY")
+            print(f"{'=' * 40}")
+            print(f"Districts Requested\n{len(selected_districts)}\n")
+            print(f"Districts Completed\n{len(cov_districts_completed)}\n")
+            print(f"Stations Processed\n{final_processed_stations}\n")
+            print(f"Stations Skipped\n{len(cov_stations_skipped)}\n")
+            print(f"FIR URLs Found\n{self.urls_saved_this_search}\n")
+            print(f"Coverage Recovered\n{cov_coverage_recovered}")
+            print(f"{'=' * 40}\n")
         else:
-            coverage_pct = 100.0
+            print(f"\n{'=' * 40}")
+            print("FINAL SCRAPE SUMMARY")
+            print(f"{'=' * 40}")
+            print(f"Date Range             : {start_date} -> {end_date}")
+            print(f"Districts Processed    : {len(districts_to_process)}")
+            print(f"URLs Saved This Run    : {self.urls_saved_this_search}")
+            print(f"Total Lines in File    : {total_lines}")
+            print(f"Total Unique URLs      : {unique_lines}")
+            print(f"Duplicate Lines        : {duplicate_lines}")
+            print(f"In-Memory URL Count    : {len(self.seen_urls)}")
+            print(f"Status                 : {status}")
+            print(f"{'=' * 40}\n")
 
-        # --- STATUS ---
-        has_skips = bool(skipped_items) or (len(cov_districts_skipped) > 0) or (len(cov_stations_skipped) > 0)
-        receipt_status = "COMPLETE" if (skipped_searches == 0 and not has_skips) else "COMPLETE WITH WARNINGS"
+            # --- SCRAPE COVERAGE RECEIPT ---
+            print(f"\n{'=' * 40}")
+            print("SCRAPE COVERAGE RECEIPT")
+            print(f"{'=' * 40}")
+            print(f"Districts Selected        : {len(cov_districts_selected)}")
+            print(f"Districts Completed       : {len(cov_districts_completed)}")
+            print(f"Districts Skipped         : {len(cov_districts_skipped)}")
+            print()
+            print(f"Police Stations Found     : {cov_stations_found}")
+            print(f"Police Stations Processed : {final_processed_stations}")
+            print(f"Police Stations Skipped   : {len(cov_stations_skipped)}")
+            print()
+            print(f"Dates Processed           : {len(dates)}")
+            print()
+            print(f"Expected Searches         : {expected_searches}")
+            print(f"Completed Searches        : {completed_searches}")
+            print(f"Skipped Searches          : {skipped_searches}")
+            print()
+            print(f"FIR URLs Collected        : {cov_urls_collected}")
+            print(f"Stations skipped due to dropdown failure: {cov_stations_dropdown_failures}")
+            print(f"Dates completed after recovery: {cov_dates_completed_after_recovery}")
+            print(f"Coverage recovered        : {cov_coverage_recovered}")
+            print(f"Unique URLs Saved         : {unique_urls_saved}")
+            print()
+            print(f"Coverage Percentage       : {coverage_pct:.2f}%")
+            print(f"Status                    : {receipt_status}")
+            print(f"{'=' * 40}")
 
-        # --- SCRAPE COVERAGE RECEIPT ---
-        print(f"\n{'=' * 40}")
-        print("SCRAPE COVERAGE RECEIPT")
-        print(f"{'=' * 40}")
-        print(f"Districts Selected        : {len(cov_districts_selected)}")
-        print(f"Districts Completed       : {len(cov_districts_completed)}")
-        print(f"Districts Skipped         : {len(cov_districts_skipped)}")
-        print()
-        print(f"Police Stations Found     : {cov_stations_found}")
-        print(f"Police Stations Processed : {final_processed_stations}")
-        print(f"Police Stations Skipped   : {len(cov_stations_skipped)}")
-        print()
-        print(f"Dates Processed           : {len(dates)}")
-        print()
-        print(f"Expected Searches         : {expected_searches}")
-        print(f"Completed Searches        : {completed_searches}")
-        print(f"Skipped Searches          : {skipped_searches}")
-        print()
-        print(f"FIR URLs Collected        : {cov_urls_collected}")
-        print(f"Stations skipped due to dropdown failure: {cov_stations_dropdown_failures}")
-        print(f"Dates completed after recovery: {cov_dates_completed_after_recovery}")
-        print(f"Coverage recovered        : {cov_coverage_recovered}")
-        print(f"Unique URLs Saved         : {unique_urls_saved}")
-        print()
-        print(f"Coverage Percentage       : {coverage_pct:.2f}%")
-        print(f"Status                    : {receipt_status}")
-        print(f"{'=' * 40}")
+        if len(cov_districts_completed) + len(cov_districts_skipped) == len(districts_to_process):
+            progress_path = Path(self.PROGRESS_FILE)
+            progress_path.unlink(missing_ok=True)
+            logger.info("Scraping completed successfully. Progress file cleared.")
 
         # --- ACCOUNTING INVARIANT WARNINGS ---
         if not accounting_ok:
@@ -1308,10 +1468,18 @@ class FIRScraper:
             links_path = Path(self.LINKS_FILE)
             val_links_path = links_path.with_name("links_validated.txt")
             
-            # Always start fresh
-            links_path.unlink(missing_ok=True)
-            val_links_path.unlink(missing_ok=True)
-            self.seen_urls = set()
+            # Load progress before deciding whether to clear files
+            self._load_progress()
+
+            if not self.is_resume_run:
+                # Always start fresh if not resuming
+                links_path.unlink(missing_ok=True)
+                val_links_path.unlink(missing_ok=True)
+                # Also delete progress file if it exists but is empty
+                Path(self.PROGRESS_FILE).unlink(missing_ok=True)
+                self.seen_urls = set()
+            else:
+                logger.info("Resuming run. Preserving links.txt.")
 
             with sync_playwright() as playwright:
                 self._start_browser(playwright)
@@ -1421,7 +1589,8 @@ if __name__ == "__main__":
     if args.run_pdf:
         PIPELINE_MODE = "run-pdf"
         
-    pdf_stats_file = Path(r"C:\Users\Dell\Documents\GitHub\Automation-PDF\logs\pdf_run_stats.json")
+    _HERE = Path(__file__).resolve().parent
+    pdf_stats_file = _HERE.parent / "Automation-PDF" / "logs" / "pdf_run_stats.json"
     if pdf_stats_file.exists():
         try:
             pdf_stats_file.unlink()
@@ -1513,7 +1682,7 @@ if __name__ == "__main__":
         print("\nStage 4: PDF Automation")
         print("-----------------------")
         
-        pdf_project_dir = r"C:\Users\Dell\Documents\GitHub\Automation-PDF"
+        pdf_project_dir = _HERE.parent / "Automation-PDF"
         venv_python = Path(pdf_project_dir) / ".venv" / "Scripts" / "python.exe"
         python_exec = str(venv_python) if venv_python.exists() else sys.executable
 

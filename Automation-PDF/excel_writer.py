@@ -63,6 +63,9 @@ class ExcelReportWriter:
                 "IPC Under Section": _safe_string(fir_data, "ipc_section"),
                 "FIR Date": format_date_for_excel(fir_date),
                 "accident date": format_date_for_excel(accident_date),
+                # New fields: accident time (Point 3)
+                "Accident Time From": _safe_string(fir_data, "accident_time_from"),
+                "Accident Time To": _safe_string(fir_data, "accident_time_to"),
                 "Delay Day": delay_days if delay_days is not None else "",
                 "Hyper Link": source_link or "",
                 "PDF Name (auto)": generate_pdf_name(fir_data),
@@ -75,6 +78,8 @@ class ExcelReportWriter:
                 "IO Name": _safe_string(fir_data, "io_name"),
                 "IO Rank": _safe_string(fir_data, "io_rank"),
                 "IO Badge No": _safe_string(fir_data, "io_badge_no"),
+                # Helper key: full vehicle list for dynamic columns (removed before DataFrame)
+                "_all_vehicle_numbers": fir_data.get("all_vehicle_numbers") or [],
             }
 
             self.rows.append(row)
@@ -88,12 +93,61 @@ class ExcelReportWriter:
                 logger.warning("No FIR data to write to Excel")
                 return False
 
+            # ── Dynamic Vehicle Number columns ────────────────────────────────
+            # First, process and clean the extra vehicles for each row
+            all_rows_extra_vehicles = []
+            for row in self.rows:
+                all_vehicles = row.pop("_all_vehicle_numbers", []) or []
+                prim = row.get("Vehicle Number", "")
+                prim_clean = prim.strip() if prim else ""
+                
+                seen = set()
+                unique_extra = []
+                for v in all_vehicles:
+                    v_clean = str(v).strip()
+                    if not v_clean or v_clean.upper() in ("", "NA", "NONE"):
+                        continue
+                    if v_clean.upper() == prim_clean.upper():
+                        continue
+                    if v_clean.upper() not in seen:
+                        seen.add(v_clean.upper())
+                        unique_extra.append(v_clean)
+                
+                all_rows_extra_vehicles.append(unique_extra)
+
+            # Determine the maximum number of extra vehicles across all rows
+            max_extra = max(
+                (len(extra) for extra in all_rows_extra_vehicles),
+                default=0,
+            )
+
+            # Build dynamic column headers: "Vehicle Number 2", "Vehicle Number 3", ...
+            extra_vehicle_cols = [
+                f"Vehicle Number {i}" for i in range(2, max_extra + 2)
+            ]
+
+            # Expand each row with the dynamic vehicle values
+            for row, extra_list in zip(self.rows, all_rows_extra_vehicles):
+                for idx, col_name in enumerate(extra_vehicle_cols):
+                    row[col_name] = extra_list[idx] if idx < len(extra_list) else ""
+
+            # ── Build the column list with dynamic vehicle columns injected ──
+            from config import EXCEL_COLUMNS
+            base_cols = list(EXCEL_COLUMNS)
+            if extra_vehicle_cols:
+                try:
+                    vn_pos = base_cols.index("Vehicle Number")
+                    for offset, col in enumerate(extra_vehicle_cols, start=1):
+                        base_cols.insert(vn_pos + offset, col)
+                except ValueError:
+                    base_cols.extend(extra_vehicle_cols)
+
             df = pd.DataFrame(self.rows)
-            df = df.reindex(columns=EXCEL_COLUMNS, fill_value="")
+            df = df.reindex(columns=base_cols, fill_value="")
 
             logger.info("Writing %d FIR records to Excel", len(self.rows))
             df.to_excel(self.output_file, sheet_name="FIR Report", index=False)
-            self._format_excel(self.output_file)
+            self._format_excel(self.output_file, extra_vehicle_cols=extra_vehicle_cols)
 
             logger.info("Excel report created successfully: %s", self.output_file)
             return True
@@ -101,7 +155,7 @@ class ExcelReportWriter:
             logger.error("Error creating Excel report: %s", exc)
             return False
 
-    def _format_excel(self, excel_file: Path) -> None:
+    def _format_excel(self, excel_file: Path, extra_vehicle_cols: list = None) -> None:
         try:
             workbook = load_workbook(excel_file)
             worksheet = workbook.active
@@ -128,56 +182,86 @@ class ExcelReportWriter:
                     cell.border = border
                     cell.alignment = cell_alignment
 
-            column_widths = {
-                "A": 5,
-                "B": 16,
-                "C": 18,
-                "D": 14,
-                "E": 16,
-                "F": 16,
-                "G": 12,
-                "H": 12,
-                "I": 10,
-                "J": 12,
-                "K": 42,
-                "L": 14,
-                "M": 14,
-                # New columns N–S
-                "N": 28,
-                "O": 18,
-                "P": 120,
-                "Q": 24,
-                "R": 18,
-                "S": 14,
+            target_widths = {
+                "No.": 5,
+                "Court Name": 16,
+                "Police Station Name": 18,
+                "FIR No.": 14,
+                "Vehicle Number": 16,
+                "IPC Under Section": 16,
+                "FIR Date": 12,
+                "accident date": 12,
+                "Accident Time From": 10,
+                "Accident Time To": 10,
+                "Delay Day": 10,
+                "Hyper Link": 12,
+                "PDF Name (auto)": 42,
+                "thana": 14,
+                "dist": 14,
+                "Complainant Name": 28,
+                "Complainant Mobile": 18,
+                "First Information Contents": 120,
+                "IO Name": 24,
+                "IO Rank": 18,
+                "IO Badge No": 14,
             }
-            for col_letter, width in column_widths.items():
-                worksheet.column_dimensions[col_letter].width = width
+
+            header_vals = {cell.value: cell.column_letter for cell in worksheet[1]}
+            
+            # Apply dynamic vehicle columns
+            if extra_vehicle_cols:
+                for col_name in extra_vehicle_cols:
+                    if col_name not in target_widths:
+                        target_widths[col_name] = 16
+
+            for header_name, width in target_widths.items():
+                col_letter = header_vals.get(header_name)
+                if col_letter:
+                    worksheet.column_dimensions[col_letter].width = width
 
             worksheet.row_dimensions[1].height = 34
             worksheet.freeze_panes = "A2"
             worksheet.auto_filter.ref = worksheet.dimensions
 
-            for row in worksheet.iter_rows(min_row=2, max_row=worksheet.max_row):
-                # Dynamically calculate row height based on content in 'First Information Contents' (column P, index 15)
-                fic_cell = row[15]
-                if fic_cell.value and isinstance(fic_cell.value, str):
-                    content_length = len(fic_cell.value)
-                    # Approximate lines needed based on column width 120
-                    num_lines = (content_length // 120) + 1
-                    # Base height 15 points per line, add padding
-                    calculated_height = max(15, num_lines * 15)
-                    worksheet.row_dimensions[row[0].row].height = calculated_height
+            # Determine the column index for 'First Information Contents' dynamically
+            fic_col_idx = None
+            for cell in worksheet[1]:
+                if cell.value == "First Information Contents":
+                    fic_col_idx = cell.column - 1  # 0-based index for row tuple
+                    break
 
-                link_cell = row[9]
-                if link_cell.value and isinstance(link_cell.value, str):
-                    if link_cell.value.startswith("http"):
-                        link_cell.hyperlink = link_cell.value
-                        link_cell.value = "FIR"
-                        link_cell.font = Font(color="0563C1", underline="single")
-                    else:
-                        link_cell.value = "FIR"
-                        link_cell.font = Font(color="0563C1", underline="single")
-                    link_cell.alignment = Alignment(horizontal="center", vertical="center")
+            for row in worksheet.iter_rows(min_row=2, max_row=worksheet.max_row):
+                # Dynamically calculate row height based on content in 'First Information Contents'
+                if fic_col_idx is not None and fic_col_idx < len(row):
+                    fic_cell = row[fic_col_idx]
+                    if fic_cell.value and isinstance(fic_cell.value, str):
+                        content_length = len(fic_cell.value)
+                        # Approximate lines needed based on column width 120
+                        num_lines = (content_length // 120) + 1
+                        # Base height 15 points per line, add padding
+                        calculated_height = max(15, num_lines * 15)
+                        worksheet.row_dimensions[row[0].row].height = calculated_height
+
+                # Hyperlink column: find 'Hyper Link' column dynamically
+                if not hasattr(self, '_link_col_idx_cache'):
+                    self._link_col_idx_cache = None
+                    for hcell in worksheet[1]:
+                        if hcell.value == "Hyper Link":
+                            self._link_col_idx_cache = hcell.column - 1
+                            break
+                link_col_idx = self._link_col_idx_cache
+
+                if link_col_idx is not None and link_col_idx < len(row):
+                    link_cell = row[link_col_idx]
+                    if link_cell.value and isinstance(link_cell.value, str):
+                        if link_cell.value.startswith("http"):
+                            link_cell.hyperlink = link_cell.value
+                            link_cell.value = "FIR"
+                            link_cell.font = Font(color="0563C1", underline="single")
+                        else:
+                            link_cell.value = "FIR"
+                            link_cell.font = Font(color="0563C1", underline="single")
+                        link_cell.alignment = Alignment(horizontal="center", vertical="center")
 
             workbook.save(excel_file)
             logger.info("Excel file formatted successfully")

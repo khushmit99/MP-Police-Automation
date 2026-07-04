@@ -2,10 +2,10 @@ import sys
 import re
 from pathlib import Path
 
-sys.path.append(r"c:\Users\Dell\Documents\GitHub\Automation-PDF")
+sys.path.append(str(Path(__file__).resolve().parent))
 from extractor import FIRDataExtractor
 
-pdf_files = list(Path(r"c:\Users\Dell\Documents\GitHub\Automation-PDF\temp_pdfs").glob("*.pdf"))
+pdf_files = list(Path(__file__).resolve().parent / "temp_pdfs".glob("*.pdf"))
 if not pdf_files:
     print("No PDFs found!")
     sys.exit(1)

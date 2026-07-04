@@ -1,10 +1,10 @@
 import sys
 from pathlib import Path
-sys.path.append(r"c:\Users\Dell\Documents\GitHub\Automation-PDF")
+sys.path.append(str(Path(__file__).resolve().parent))
 from extractor import FIRDataExtractor
 from PIL import Image
 
-pdf_path = r"C:\Users\Dell\Documents\GitHub\Automation-PDF\temp_pdfs\FIR_20260624_134913_IIF1.pdf"
+pdf_path = str(Path(__file__).resolve().parent / "temp_pdfs" / "FIR_20260624_134913_IIF1.pdf")
 extractor = FIRDataExtractor()
 
 img = extractor._render_page1_image(pdf_path)
