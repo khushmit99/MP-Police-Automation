@@ -68,7 +68,7 @@ class ExcelReportWriter:
                 "Accident Time To": _safe_string(fir_data, "accident_time_to"),
                 "Delay Day": delay_days if delay_days is not None else "",
                 "Hyper Link": source_link or "",
-                "PDF Name (auto)": generate_pdf_name(fir_data),
+                "PDF Name (auto)": fir_data.get("auto_name") or generate_pdf_name(fir_data),
                 "thana": _safe_string(fir_data, "police_station_name"),
                 "dist": _safe_string(fir_data, "court_name"),
                 # --- New fields: complainant / IO ---

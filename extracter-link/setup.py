@@ -8,6 +8,11 @@ import sys
 from pathlib import Path
 import json
 
+_REPO_DIR = Path(__file__).resolve().parent.parent
+if str(_REPO_DIR) not in sys.path:
+    sys.path.append(str(_REPO_DIR))
+from paths import LINKS_FILE
+
 def check_python_version():
     """Check Python version"""
     print("🔍 Checking Python version...")
@@ -97,7 +102,7 @@ def show_next_steps():
     print("   - district: Default district name\n")
     print("2. First run requires manual OTP login:")
     print("   python scraper.py\n")
-    print("3. Check links.txt for extracted URLs\n")
+    print(f"3. Check {LINKS_FILE} for extracted URLs\n")
     print("="*60)
 
 

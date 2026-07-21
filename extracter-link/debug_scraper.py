@@ -46,7 +46,7 @@ def parse_args() -> argparse.Namespace:
         "--chrome-user-data-dir",
         type=Path,
         default=None,
-        help="Chrome User Data directory, for example: C:\\Users\\Dell\\AppData\\Local\\Google\\Chrome\\User Data",
+        help="Chrome User Data directory, for example: %LOCALAPPDATA%\\Google\\Chrome\\User Data",
     )
     parser.add_argument(
         "--chrome-profile-name",

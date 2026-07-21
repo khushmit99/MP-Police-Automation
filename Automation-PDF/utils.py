@@ -22,22 +22,46 @@ def setup_logging():
 
 
 def cleanup_temp_files():
-    """Delete temporary PDF files from temp_pdfs directory"""
+    """
+    Delete temporary files from temp, temp_pdfs, and downloads directories.
+    Never delete output/PDFs/ or FIR_Master_Report.xlsx.
+    """
     if not CLEANUP_TEMP_FILES:
         return
 
-    temp_dir = Path(TEMP_PDFS_DIR)
-    if not temp_dir.exists():
-        return
+    import sys
+    _REPO_DIR = Path(__file__).resolve().parent.parent
+    if str(_REPO_DIR) not in sys.path:
+        sys.path.insert(0, str(_REPO_DIR))
 
-    try:
-        for file in temp_dir.iterdir():
-            if file.is_file():
-                file.unlink()
-                logger.debug(f"Deleted temp file: {file}")
-        logger.info(f"Cleaned temporary files from {TEMP_PDFS_DIR}")
-    except Exception as e:
-        logger.error(f"Error cleaning temp files: {e}")
+    from paths import TEMP_DIR, PROJECT_ROOT, PDF_DIR, EXCEL_OUTPUT_FILE
+
+    temp_dirs_to_clean = [
+        TEMP_DIR,
+        PROJECT_ROOT / "temp_pdfs",
+        PROJECT_ROOT / "downloads",
+        _REPO_DIR / "temp_pdfs",
+        _REPO_DIR / "downloads",
+    ]
+
+    for temp_dir in temp_dirs_to_clean:
+        if not temp_dir.exists() or temp_dir == PDF_DIR or temp_dir.parent == PDF_DIR:
+            continue
+        try:
+            for item in temp_dir.iterdir():
+                # Safety guard: never touch permanent output files/folders
+                if item == PDF_DIR or item == EXCEL_OUTPUT_FILE:
+                    continue
+                if item.is_file():
+                    item.unlink()
+                    logger.debug(f"Deleted temp file: {item}")
+                elif item.is_dir():
+                    shutil.rmtree(item, ignore_errors=True)
+                    logger.debug(f"Deleted temp dir: {item}")
+            logger.info(f"Cleaned temporary directory: {temp_dir}")
+        except Exception as e:
+            logger.error(f"Error cleaning temp directory {temp_dir}: {e}")
+
 
 
 def validate_fir_links(raw_input: str) -> List[str]:

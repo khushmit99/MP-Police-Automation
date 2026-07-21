@@ -59,15 +59,11 @@ echo.
 
 :: 6. Create Directories
 echo 📂 Creating required folders...
-for %%d in (logs output archive input) do (
+for %%d in (output output\PDFs output\logs temp progress input archive) do (
     if not exist %%d (
         mkdir %%d
         echo   - Created folder: %%d
     )
-)
-if not exist Automation-PDF\temp_pdfs (
-    mkdir Automation-PDF\temp_pdfs
-    echo   - Created folder: Automation-PDF\temp_pdfs
 )
 if not exist extracter-link\.chrome-profile (
     mkdir extracter-link\.chrome-profile
@@ -128,10 +124,11 @@ if %errorlevel% equ 0 (echo ✓ PDF Libraries    : PASS) else (echo ✗ PDF Libr
 
 if "!TESS_FOUND!"=="1" (echo ✓ Tesseract        : PASS) else (echo ⚠ Tesseract        : WARNING - OCR disabled)
 
-if exist logs (echo ✓ logs folder       : PASS) else (echo ✗ logs folder       : FAIL)
-if exist output (echo ✓ output folder     : PASS) else (echo ✗ output folder     : FAIL)
+if exist output\PDFs (echo ✓ output\PDFs folder: PASS) else (echo ✗ output\PDFs folder: FAIL)
+if exist output\logs (echo ✓ output\logs folder: PASS) else (echo ✗ output\logs folder: FAIL)
+if exist temp (echo ✓ temp folder       : PASS) else (echo ✗ temp folder       : FAIL)
+if exist progress (echo ✓ progress folder   : PASS) else (echo ✗ progress folder   : FAIL)
 if exist input (echo ✓ input folder      : PASS) else (echo ✗ input folder      : FAIL)
-if exist Automation-PDF\temp_pdfs (echo ✓ temp_pdfs folder   : PASS) else (echo ✗ temp_pdfs folder   : FAIL)
 if exist config.json (echo ✓ config.json       : PASS) else (echo ✗ config.json       : FAIL)
 
 echo.
