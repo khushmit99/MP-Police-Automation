@@ -8,7 +8,12 @@ from pathlib import Path
 
 from playwright.sync_api import sync_playwright
 
-from browser_launcher import launch_chrome_profile_context, CHROME_PROFILE_DIR, find_chrome_executable
+from browser_launcher import (
+    CHROME_PROFILE_DIR,
+    ProfileLockedError,
+    find_chrome_executable,
+    launch_chrome_profile_context,
+)
 
 logging.basicConfig(
     level=logging.INFO,
@@ -46,7 +51,7 @@ def parse_args() -> argparse.Namespace:
         "--chrome-user-data-dir",
         type=Path,
         default=None,
-        help="Chrome User Data directory, for example: %LOCALAPPDATA%\\Google\\Chrome\\User Data",
+        help="Chrome User Data directory, for example: %%LOCALAPPDATA%%\\Google\\Chrome\\User Data",
     )
     parser.add_argument(
         "--chrome-profile-name",
@@ -62,31 +67,34 @@ def main() -> None:
 
     logger.info("Starting MP Police FIR Scraper (Debug Mode)...")
 
-    with sync_playwright() as p:
-        context = launch_chrome_profile_context(
-            p,
-            profile_dir=CHROME_PROFILE_DIR,
-            use_existing_profile=args.use_existing_profile,
-            chrome_user_data_dir=args.chrome_user_data_dir,
-            chrome_profile_name=args.chrome_profile_name,
-            logger=logger,
-        )
+    try:
+        with sync_playwright() as p:
+            context = launch_chrome_profile_context(
+                p,
+                profile_dir=CHROME_PROFILE_DIR,
+                use_existing_profile=args.use_existing_profile,
+                chrome_user_data_dir=args.chrome_user_data_dir,
+                chrome_profile_name=args.chrome_profile_name,
+                logger=logger,
+            )
 
-        print("\n--- DEBUG INFO ---")
-        print(f"Profile directory in use: {context.user_data_dir if hasattr(context, 'user_data_dir') else 'N/A'}")
-        print(f"Browser executable path: {find_chrome_executable() or 'using Playwright channel'}")
+            print("\n--- DEBUG INFO ---")
+            print(f"Profile directory in use: {context.user_data_dir if hasattr(context, 'user_data_dir') else 'N/A'}")
+            print(f"Browser executable path: {find_chrome_executable() or 'using Playwright channel'}")
 
-        page = context.pages[0] if context.pages else context.new_page()
-        page.goto("https://citizen.mppolice.gov.in/")
+            page = context.pages[0] if context.pages else context.new_page()
+            page.goto("https://citizen.mppolice.gov.in/")
 
-        print(f"Current URL: {page.url}")
-        print(f"Number of open pages/tabs: {len(context.pages)}")
-        print("--- END DEBUG INFO ---\n")
+            print(f"Current URL: {page.url}")
+            print(f"Number of open pages/tabs: {len(context.pages)}")
+            print("--- END DEBUG INFO ---\n")
 
-        print("Browser launched in debug mode. Press Enter to close...")
-        input()
+            print("Browser launched in debug mode. Press Enter to close...")
+            input()
 
-        context.close()
+            context.close()
+    except ProfileLockedError as exc:
+        logger.error("[DEBUG MODE] Profile lock error: %s", exc, exc_info=True)
 
 
 if __name__ == "__main__":

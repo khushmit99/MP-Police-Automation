@@ -23,10 +23,12 @@ from typing import Dict, List, Optional, Set
 from playwright.sync_api import Browser, BrowserContext, Page, TimeoutError, sync_playwright
 
 from browser_launcher import (
-    launch_chrome_profile_context,
-    close_context_gracefully,
-    verify_cookies,
     CHROME_PROFILE_DIR,
+    ProfileLockedError,
+    close_context_gracefully,
+    find_chrome_executable,
+    launch_chrome_profile_context,
+    verify_cookies,
 )
 
 import sys
@@ -1529,9 +1531,9 @@ class FIRScraper:
                 logger.info("Resuming run. Preserving links.txt.")
 
             with sync_playwright() as playwright:
-                self._start_browser(playwright)
-
                 try:
+                    self._start_browser(playwright)
+
                     # ── OTP login: happens exactly once ──────────────────────
                     if not self.login_with_otp():
                         logger.error("Login failed.")
@@ -1579,6 +1581,9 @@ class FIRScraper:
         except KeyboardInterrupt:
             logger.warning("Interrupted.")
             return False
+        except ProfileLockedError as exc:
+            logger.error("%s", exc)
+            return False
         except Exception as exc:
             logger.error("Fatal error in scraper: %s", exc, exc_info=True)
             return False
@@ -1613,7 +1618,7 @@ def parse_args() -> argparse.Namespace:
         "--chrome-user-data-dir",
         type=Path,
         default=None,
-        help="Chrome User Data directory, for example: %LOCALAPPDATA%\\Google\\Chrome\\User Data",
+        help="Chrome User Data directory, for example: %%LOCALAPPDATA%%\\Google\\Chrome\\User Data",
     )
     parser.add_argument(
         "--chrome-profile-name",
