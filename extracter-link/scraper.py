@@ -8,7 +8,7 @@ District-driven workflow:
 4. Load every police station for that district.
 5. Ask for a date range and scrape with progress resume.
 """
-
+from typing import Any, Callable, Tuple
 import argparse
 import atexit
 import json
