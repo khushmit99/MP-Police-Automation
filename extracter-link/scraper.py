@@ -209,6 +209,19 @@ class FIRScraper:
         except Exception:
             return False
 
+    def _is_disabled(self, element) -> bool:
+        """Return True when an element is disabled (aria-disabled, disabled attribute, or disabled CSS class)."""
+        try:
+            if (element.get_attribute("aria-disabled") or "").lower() == "true":
+                return True
+            if element.get_attribute("disabled") is not None:
+                return True
+            if "disabled" in (element.get_attribute("class") or "").lower():
+                return True
+            return False
+        except Exception:
+            return False
+
     def _body_text(self) -> str:
         try:
             body = self.page.query_selector("body")
@@ -236,8 +249,8 @@ class FIRScraper:
         def handle_dialog(dialog):
             try:
                 dialog_type = dialog.type
-                dialog.dismiss()
-                logger.info("[DIALOG]\nType: %s\nAction: dismissed", dialog_type)
+                dialog.accept()
+                logger.info("[DIALOG]\nType: %s\nAction: accepted", dialog_type)
             except Exception:
                 logger.debug("[DIALOG]\nNo active dialog. Ignoring.")
                 
@@ -245,7 +258,7 @@ class FIRScraper:
 
         try:
             logger.info("Opening portal homepage...")
-            self.page.goto("https://citizen.mppolice.gov.in/")
+            self.page.goto("https://citizen.mppolice.gov.in/", wait_until="domcontentloaded")
             print("\nEnter mobile number and request OTP.")
             input("Press ENTER in the terminal after login is complete.")
 
@@ -1297,17 +1310,6 @@ class FIRScraper:
                             
                         cov_stations_processed.add(f"{district.label}|{station.label}")
                         
-                        if fir_urls:
-                            for final_url in fir_urls:
-                                lowered = final_url.lower()
-                            if "play.google.com" in lowered or "cctns" in lowered or "login.aspx" in lowered:
-                                continue
-                            if final_url.rstrip("/") == self.BASE_URL.rstrip("/"):
-                                continue
-                            if self._save_url(final_url):
-                                print("URL Saved")
-                                saved_this_date += 1
-
                         self._mark_date_done(key)
                                 
                         station_select = self._station_select()
@@ -1320,10 +1322,6 @@ class FIRScraper:
                     except KeyboardInterrupt:
                         raise
                     except ValueError as exc:
-                        if "Date validation error" in str(exc) or "Invalid date" in str(exc) or "out of bounds" in str(exc):
-                            logger.error("Stopping immediately due to date error: %s", exc)
-                            import sys
-                            sys.exit(1)
                         error_message = str(exc)
                         reason = f"ValueError: {str(exc)[:120]}"
                         logger.error("[SKIP] %s | %s | %s → %s", district.label, station.label, date_str, reason)
@@ -1590,7 +1588,7 @@ class FIRScraper:
 
 
 def load_config() -> dict:
-    config_path = Path("config.json")
+    config_path = Path(__file__).resolve().parent / "config.json"
 
     if config_path.exists():
         with config_path.open("r", encoding="utf-8") as handle:

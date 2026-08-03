@@ -103,6 +103,7 @@ def show_next_steps():
     print("2. First run requires manual OTP login:")
     print("   python scraper.py\n")
     print(f"3. Check {LINKS_FILE} for extracted URLs\n")
+
     print("="*60)
 
 

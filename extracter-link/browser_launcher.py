@@ -142,7 +142,11 @@ def launch_chrome_profile_context(
         "headless": False,
         "no_viewport": True,
         "accept_downloads": True,
-        "args": ["--start-maximized", *profile_args],
+        "args": [
+            "--start-maximized",
+            "--disable-blink-features=AutomationControlled",
+            *profile_args,
+        ],
         "ignore_default_args": ["--enable-automation"],
     }
 

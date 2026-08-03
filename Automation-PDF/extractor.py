@@ -1703,7 +1703,7 @@ class FIRDataExtractor:
         """
         Extract only target IPC/BNS sections from full text.
 
-        Supported canonical values: 281, 125(a), 106(1), 324.
+        Supported canonical values: 281, 125(a), 106(1), 324, 303(2).
 
         Rules:
           - find_ipc_sections() returns candidates in document order,

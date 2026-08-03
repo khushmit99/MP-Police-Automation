@@ -59,6 +59,7 @@ TARGET_BNS_SECTIONS = [
     "125(a)",   # Injuries / Fracture
     "106(1)",   # Death
     "324",      # Property Damage
+    "303(2)",   # Theft
 ]
 
 # Validation mode: "bns" (BNS sections) or "keywords" (generic keywords)

@@ -1,4 +1,0 @@
-﻿# Ignore all link files (environment-specific)
-*.txt
-*.txt 
-!.gitkeep

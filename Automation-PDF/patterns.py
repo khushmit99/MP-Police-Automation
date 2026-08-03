@@ -125,6 +125,7 @@ BNS_281_PATTERN = r"281\s*(?:BNS|IPC)?"  # Rash Driving
 BNS_125A_PATTERN = r"125\s*\(?\s*a\s*\)?\s*(?:BNS|IPC)?"  # Injuries/Fracture
 BNS_106_1_PATTERN = r"106\s*(?:\(?\s*1\s*\)?|[/\-]\s*1|\(\s*[iIlL]\s*\)|[/\-]\s*[iIlL])\s*(?:BNS|IPC)?"  # Death
 BNS_324_PATTERN = r"324\s*(?:BNS|IPC)?"  # Property Damage
+BNS_303_2_PATTERN = r"303\s*\(?\s*2\s*\)?\s*(?:\:?\s*BNS|IPC)?"  # Theft
 
 # All valid BNS sections for FIR processing
 VALID_BNS_SECTIONS = {
@@ -132,6 +133,7 @@ VALID_BNS_SECTIONS = {
     "125(a)": {"name": "Injuries/Fracture", "pattern": BNS_125A_PATTERN},
     "106(1)": {"name": "Death", "pattern": BNS_106_1_PATTERN},
     "324": {"name": "Property Damage", "pattern": BNS_324_PATTERN},
+    "303(2)": {"name": "Theft", "pattern": BNS_303_2_PATTERN},
 }
 
 # Document type validator (legacy, kept for backward compatibility)
@@ -267,6 +269,8 @@ def normalize_ipc_section(section):
     raw = normalize_digits(section).strip().lower()
     compact = re.sub(r"\s+", "", raw)
 
+    if re.search(r"\b303\s*\(?\s*2\s*\)?(?=\D|$)", raw) or "303(2)" in compact or "303/2" in compact or "303-2" in compact:
+        return "303(2)"
     if re.search(r"\b106\s*(?:\(?\s*1\s*\)?|[/\-]\s*1|\(\s*[il]\s*\)|[/\-]\s*[il])(?=\D|$)", raw):
         return "106(1)"
     if re.search(r"\b125\s*\(?\s*a\s*\)?(?=\D|$)", raw):
@@ -289,7 +293,7 @@ def find_ipc_sections(text):
     """
     Find target IPC/BNS sections anywhere in full text.
 
-    Supported canonical values: 281, 125(a), 106(1), 324.
+    Supported canonical values: 281, 125(a), 106(1), 324, 303(2).
 
     Rules:
       - Scan each canonical pattern by its FIRST occurrence position in the
@@ -319,6 +323,7 @@ def find_ipc_sections(text):
         ("125(a)", r"\b125\s*\(?\s*a\s*\)?(?=\D|$)"),
         ("106(1)", r"\b106\s*(?:\(?\s*1\s*\)?|[/\-]\s*1|\(\s*[il]\s*\)|[/\-]\s*[il])(?=\D|$)"),
         ("324",    r"\b324\b"),
+        ("303(2)", r"\b303\s*\(?\s*2\s*\)?(?=\D|$)"),
     ]
 
     # Find first occurrence position of each canonical form

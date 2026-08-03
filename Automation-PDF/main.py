@@ -365,7 +365,7 @@ async def main():
     results = await process_batch(links)
 
     # --- IPC FILTERING ---
-    target_ipcs = ["281", "125(a)", "106(1)", "324"]
+    target_ipcs = ["281", "125(a)", "106(1)", "324", "303(2)"]
     filtered_results = []
     total_kept = 0
     total_skipped = 0

@@ -42,6 +42,8 @@ def ensure_directories():
     """Create all required pipeline directories automatically if they do not exist."""
     for directory in (INPUT_DIR, OUTPUT_DIR, PDF_DIR, LOG_DIR, TEMP_DIR, PROGRESS_DIR, ARCHIVE_DIR):
         directory.mkdir(parents=True, exist_ok=True)
+    if not LINKS_FILE.exists():
+        LINKS_FILE.touch()
 
 # Automatically create directories on module import
 ensure_directories()
