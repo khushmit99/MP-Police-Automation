@@ -7,6 +7,7 @@ Centralized pipeline execution:
 - Single Auto Name generation for Excel, disk filename, logging, and skip logic
 - Handles pre-download existing PDF skipping from output/PDFs/
 - Cleans up temporary downloads after move to output/PDFs/
+- LiveExcelWriter: appends one row per FIR and saves immediately (crash-safe)
 """
 
 import asyncio
@@ -16,6 +17,7 @@ import logging
 import re
 import shutil
 import sys
+import traceback
 from datetime import datetime
 from pathlib import Path
 from typing import List, Dict, Optional, Any
@@ -33,7 +35,7 @@ from config import EXCEL_COLUMNS, EXCEL_OUTPUT_FILE, LOG_FILE
 from stats import ProcessingStats
 from playwright_downloader import download_firs
 from extractor import FIRDataExtractor
-from excel_writer import create_fir_excel_report
+from excel_writer import LiveExcelWriter, create_fir_excel_report
 from pdf_namer import generate_pdf_name
 from utils import cleanup_temp_files
 
@@ -53,6 +55,9 @@ FAILED_LINKS_FILE = LOG_DIR / "failed_links.csv"
 
 # Centralized Pipeline Statistics Instance
 PIPELINE_STATS = ProcessingStats()
+
+# IPC sections that qualify a FIR for the Excel report
+_TARGET_IPCS = ["281", "125(a)", "106(1)", "324", "303(2)"]
 
 # INPUT_LINKS_FILE: prefer explicit CLI argument, then shared links.txt
 if len(sys.argv) > 1:
@@ -110,6 +115,17 @@ def load_existing_pdf_map() -> Dict[str, Dict[str, Any]]:
         except Exception as e:
             logger.warning(f"Could not read existing Excel report for pre-download skip check: {e}")
     return existing_map
+
+
+def _ipc_passes_filter(ipc_str: str) -> bool:
+    """Return True if the IPC section string contains at least one target IPC code."""
+    if not ipc_str or ipc_str.strip() in ("NA", "None", ""):
+        return False
+    for target in _TARGET_IPCS:
+        pat = re.escape(target).replace(r'\(', r'\s*\(').replace(r'\)', r'\)\s*')
+        if re.search(r'\b' + pat + r'(?!\d|[a-zA-Z])', ipc_str, re.IGNORECASE):
+            return True
+    return False
 
 
 async def process_single_link(
@@ -211,47 +227,76 @@ async def process_single_link(
         return None
 
 
-async def process_batch(links: List[str]) -> List[Dict[str, Any]]:
-    """Process a list of links sequentially, capturing results and statistics."""
+async def process_batch(links: List[str], live_writer: LiveExcelWriter) -> List[Dict[str, Any]]:
+    """
+    Process a list of links sequentially.  Every FIR that passes the IPC filter
+    is appended to *live_writer* and saved to disk immediately.
+    Returns all successfully extracted results (pre-filter) for final statistics.
+    """
     FIRDataExtractor.reset_counters()
     PIPELINE_STATS.reset()
     init_failed_links_file()
 
     existing_map = load_existing_pdf_map()
-    results = []
+    all_results = []   # all successfully extracted FIRs (for stats)
+
+    total_kept = 0
+    total_skipped = 0
+
+    print("\n" + "=" * 70)
+    print("IPC FILTERING (live — per FIR)")
+    print("=" * 70)
 
     for idx, link in enumerate(links, 1):
         result = await process_single_link(link, idx, len(links), PIPELINE_STATS, existing_map)
-        if result:
-            results.append(result)
+        if result is None:
+            continue
 
-    return results
+        all_results.append(result)
+
+        # ── IPC filter ──────────────────────────────────────────────────────
+        data = result["data"]
+        ipc_str = data.get("ipc_section", "")
+        fir_no = data.get("fir_no", "Unknown")
+
+        if _ipc_passes_filter(ipc_str):
+            print(f"KEEP: FIR {fir_no} | IPC = {ipc_str}")
+            total_kept += 1
+            # ── Immediate crash-safe save ────────────────────────────────────
+            live_writer.append_fir(data, result["source_link"])
+        else:
+            display_ipc = ipc_str if ipc_str else "<blank>"
+            print(f"SKIP: FIR {fir_no} | IPC = {display_ipc}")
+            total_skipped += 1
+
+    print("-" * 70)
+    print(f"Total processed:                         {len(all_results)}")
+    print(f"Total kept after IPC filtering:          {total_kept}")
+    print(f"Total skipped because of IPC filtering:  {total_skipped}")
+    print("=" * 70 + "\n")
+
+    return all_results
 
 
-def write_excel(results: List[Dict[str, Any]]) -> bool:
-    """Write extractions to the primary Excel report."""
-    if not results:
-        log_step("EXCEL", "No successful extractions to write")
-        return False
+def validate_excel_output(rows_on_disk: int, excel_created: bool) -> bool:
+    """Validate the live Excel report structure and row count."""
+    output_file = Path(EXCEL_OUTPUT_FILE).resolve()
 
-    fir_records = [r["data"] for r in results]
-    source_links = [r["source_link"] for r in results]
+    print("\n" + "=" * 70)
+    print("EXCEL VALIDATION")
+    print("=" * 70)
+    print(f"  Expected rows  : {rows_on_disk}")
+    print(f"  Excel created  : {excel_created}")
+    print(f"  File path      : {output_file}")
+    print(f"  File exists    : {output_file.exists()}")
+    if output_file.exists():
+        print(f"  File size      : {output_file.stat().st_size} bytes")
+    print("=" * 70 + "\n")
 
-    return create_fir_excel_report(fir_records, source_links, Path(EXCEL_OUTPUT_FILE))
+    if rows_on_disk == 0:
+        log_step("VALIDATION", "No rows written to Excel; validation skipped")
+        return True   # not an error — IPC filter may have excluded everything
 
-
-def validate_excel_output(results: List[Dict[str, Any]], excel_created: bool) -> bool:
-    """Validate generated Excel report structure and row count."""
-    expected_rows = len(results)
-    output_file = Path(EXCEL_OUTPUT_FILE)
-
-    if expected_rows == 0:
-        log_step("VALIDATION", "No successful rows expected; Excel validation skipped")
-        return not excel_created
-
-    if not excel_created:
-        log_step("VALIDATION", "Excel writer reported failure")
-        return False
     if not output_file.exists() or output_file.stat().st_size == 0:
         log_step("VALIDATION", f"Excel file missing or empty: {output_file}")
         return False
@@ -264,18 +309,69 @@ def validate_excel_output(results: List[Dict[str, Any]], excel_created: bool) ->
         row_count = max(worksheet.max_row - 1, 0)
         workbook.close()
     except Exception as exc:
+        full_tb = traceback.format_exc()
         log_step("VALIDATION", f"Excel validation failed: {str(exc)[:300]}")
+        logger.error("[VALIDATION] Full traceback:\n%s", full_tb)
+        print(f"[VALIDATION ERROR] Full traceback:\n{full_tb}")
         return False
 
     if missing_columns:
         log_step("VALIDATION", f"Missing required columns: {missing_columns}")
         return False
-    if row_count != expected_rows:
-        log_step("VALIDATION", f"Row count mismatch: expected {expected_rows}, found {row_count}")
+
+    if row_count != rows_on_disk:
+        log_step("VALIDATION", f"Row count mismatch: expected {rows_on_disk}, found {row_count}")
         return False
 
     log_step("VALIDATION", f"Excel validation passed: {row_count} rows, all required columns present")
     return True
+
+
+def _dump_recovery_files(fir_records: List[Dict], source_links: List[str]) -> None:
+    """Persist extracted FIR rows to JSON and CSV so data is never lost on Excel failure."""
+    output_dir = Path(EXCEL_OUTPUT_FILE).resolve().parent
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    enriched = []
+    for rec, link in zip(fir_records, source_links):
+        entry = dict(rec)
+        entry["_source_link"] = link
+        if "_all_vehicle_numbers" in entry and not isinstance(entry["_all_vehicle_numbers"], list):
+            entry["_all_vehicle_numbers"] = list(entry["_all_vehicle_numbers"])
+        enriched.append(entry)
+
+    ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+
+    # ── JSON dump ────────────────────────────────────────────────────────────
+    json_path = output_dir / f"recovered_rows_{ts}.json"
+    try:
+        with open(json_path, "w", encoding="utf-8") as f:
+            json.dump(enriched, f, ensure_ascii=False, indent=2, default=str)
+        log_step("RECOVERY", f"Saved {len(enriched)} rows to: {json_path}")
+        print(f"[RECOVERY] JSON dump: {json_path}")
+    except Exception as e:
+        logger.error("[RECOVERY] Failed to write JSON dump: %s", e)
+        print(f"[RECOVERY ERROR] JSON dump failed: {e}")
+
+    # ── CSV dump ─────────────────────────────────────────────────────────────
+    csv_path = output_dir / f"recovered_rows_{ts}.csv"
+    try:
+        if enriched:
+            fieldnames = list(enriched[0].keys())
+            with open(csv_path, "w", newline="", encoding="utf-8-sig") as f:
+                writer = csv.DictWriter(f, fieldnames=fieldnames, extrasaction="ignore")
+                writer.writeheader()
+                for row in enriched:
+                    safe_row = {
+                        k: (str(v) if not isinstance(v, (str, int, float, type(None))) else v)
+                        for k, v in row.items()
+                    }
+                    writer.writerow(safe_row)
+        log_step("RECOVERY", f"Saved {len(enriched)} rows to: {csv_path}")
+        print(f"[RECOVERY] CSV dump: {csv_path}")
+    except Exception as e:
+        logger.error("[RECOVERY] Failed to write CSV dump: %s", e)
+        print(f"[RECOVERY ERROR] CSV dump failed: {e}")
 
 
 def validate_url(url: str) -> bool:
@@ -339,7 +435,6 @@ def load_links() -> List[str]:
     return valid_links
 
 
-
 async def main():
     """Main production entry point."""
     print("=" * 70)
@@ -362,48 +457,40 @@ async def main():
     print(f"FIRST LINK:   {links[0] if links else 'N/A'}")
     print("=" * 70 + "\n")
 
-    results = await process_batch(links)
-
-    # --- IPC FILTERING ---
-    target_ipcs = ["281", "125(a)", "106(1)", "324", "303(2)"]
-    filtered_results = []
-    total_kept = 0
-    total_skipped = 0
-
-    print("\n" + "=" * 70)
-    print("IPC FILTERING")
+    # ── Path diagnostics ────────────────────────────────────────────────────
+    output_file = Path(EXCEL_OUTPUT_FILE).resolve()
     print("=" * 70)
-
-    for r in results:
-        data = r["data"]
-        ipc_str = data.get("ipc_section", "")
-        fir_no = data.get("fir_no", "Unknown")
-
-        kept = False
-        if ipc_str and ipc_str.strip() not in ("NA", "None"):
-            for target in target_ipcs:
-                pat = re.escape(target).replace(r'\(', r'\s*\(').replace(r'\)', r'\)\s*')
-                if re.search(r'\b' + pat + r'(?!\d|[a-zA-Z])', ipc_str, re.IGNORECASE):
-                    kept = True
-                    break
-
-        if kept:
-            print(f"KEEP: FIR {fir_no} | IPC = {ipc_str}")
-            filtered_results.append(r)
-            total_kept += 1
-        else:
-            display_ipc = ipc_str if ipc_str else "<blank>"
-            print(f"SKIP: FIR {fir_no} | IPC = {display_ipc}")
-            total_skipped += 1
-
-    print("-" * 70)
-    print(f"Total processed:                         {len(results)}")
-    print(f"Total kept after IPC filtering:          {total_kept}")
-    print(f"Total skipped because of IPC filtering:  {total_skipped}")
+    print("EXCEL OUTPUT PATH DIAGNOSTICS")
+    print("=" * 70)
+    print(f"  EXCEL_OUTPUT_FILE    : {EXCEL_OUTPUT_FILE}")
+    print(f"  Resolved path        : {output_file}")
+    print(f"  Parent dir           : {output_file.parent}")
+    print(f"  Parent dir exists    : {output_file.parent.exists()}")
+    print(f"  File currently exists: {output_file.exists()}")
+    if output_file.exists():
+        print(f"  Current file size    : {output_file.stat().st_size} bytes")
     print("=" * 70 + "\n")
+    logger.info("[EXCEL] Output path: %s | parent_exists=%s", output_file, output_file.parent.exists())
 
-    excel_created = write_excel(filtered_results)
-    validation_ok = validate_excel_output(filtered_results, excel_created)
+    # ── Open the crash-safe live writer ONCE before the loop ────────────────
+    live_writer = LiveExcelWriter(output_file)
+    try:
+        live_writer.open()
+        logger.info("[LIVE EXCEL] Writer opened. Existing rows on disk: %d", live_writer.rows_written)
+    except Exception:
+        full_tb = traceback.format_exc()
+        logger.error("[LIVE EXCEL] Failed to open writer:\n%s", full_tb)
+        print(f"[LIVE EXCEL ERROR] Cannot open workbook:\n{full_tb}")
+        raise SystemExit(1)
+
+    # ── Main processing loop (IPC filter is applied per-FIR inside process_batch) ──
+    all_results = await process_batch(links, live_writer)
+
+    rows_on_disk = live_writer.rows_written
+    live_writer.close()
+
+    # ── Validation ──────────────────────────────────────────────────────────
+    validation_ok = validate_excel_output(rows_on_disk, rows_on_disk > 0)
 
     # Print final success metrics using ProcessingStats
     PIPELINE_STATS.print_final_rates()
@@ -413,7 +500,7 @@ async def main():
         raise SystemExit(1)
 
     # Export statistical summary to logs
-    stats_dict = PIPELINE_STATS.export_summary(LOG_DIR, str(EXCEL_OUTPUT_FILE), str(FAILED_LINKS_FILE))
+    PIPELINE_STATS.export_summary(LOG_DIR, str(EXCEL_OUTPUT_FILE), str(FAILED_LINKS_FILE))
 
     print(f"\n{'=' * 40}")
     print("FAILURE BREAKDOWN")
@@ -434,6 +521,7 @@ async def main():
     print(f"Failed URLs          : {PIPELINE_STATS.failed_processed}")
     print(f"Downloads Succeeded  : {PIPELINE_STATS.downloads_succeeded}")
     print(f"Downloads Skipped    : {PIPELINE_STATS.downloads_skipped}")
+    print(f"Excel Rows Written   : {rows_on_disk}")
     print(f"Excel Output         : {EXCEL_OUTPUT_FILE}")
     print(f"Failed Links Output  : {FAILED_LINKS_FILE}")
     print(f"Status               : SUCCESS")
