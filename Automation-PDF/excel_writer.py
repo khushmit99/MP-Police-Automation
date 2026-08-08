@@ -58,30 +58,54 @@ def _build_row_dict(fir_data: Dict, source_link: str, row_number: int) -> Dict:
         contents = re.sub(r"\s{2,}", " ", contents)
         contents = contents.strip()
 
+    # Extract all detected vehicle numbers while preserving order and primary vehicle
+    all_vehicles = fir_data.get("all_vehicle_numbers") or []
+    clean_vehicles = []
+    seen = set()
+    for v in all_vehicles:
+        v_str = str(v).strip()
+        if v_str and v_str.upper() not in ("", "NA", "NONE") and v_str.upper() not in seen:
+            seen.add(v_str.upper())
+            clean_vehicles.append(v_str)
+
+    primary_vehicle = _safe_string(fir_data, "vehicle_number")
+
+    if clean_vehicles:
+        if primary_vehicle and primary_vehicle.upper() not in ("", "NA", "NONE"):
+            for i, cv in enumerate(clean_vehicles):
+                if cv.upper() == primary_vehicle.upper():
+                    clean_vehicles.pop(i)
+                    break
+            clean_vehicles.insert(0, primary_vehicle)
+
+        v1 = clean_vehicles[0] if len(clean_vehicles) > 0 else (primary_vehicle or "NA")
+        v2 = clean_vehicles[1] if len(clean_vehicles) > 1 else ""
+        v3 = clean_vehicles[2] if len(clean_vehicles) > 2 else ""
+    else:
+        v1 = primary_vehicle or "NA"
+        v2 = ""
+        v3 = ""
+
     return {
         "No.": row_number,
         "Court Name": _safe_string(fir_data, "court_name"),
         "Police Station Name": _safe_string(fir_data, "police_station_name"),
         "FIR No.": _excel_fir_no(fir_data),
-        "Vehicle Number": _safe_string(fir_data, "vehicle_number") or "NA",
+        "Vehicle Number": v1,
+        "Vehicle Number 2": v2,
+        "Vehicle Number 3": v3,
         "IPC Under Section": _safe_string(fir_data, "ipc_section"),
         "FIR Date": format_date_for_excel(fir_date),
         "accident date": format_date_for_excel(accident_date),
-        "Accident Time From": _safe_string(fir_data, "accident_time_from"),
-        "Accident Time To": _safe_string(fir_data, "accident_time_to"),
         "Delay Day": delay_days if delay_days is not None else "",
         "Hyper Link": source_link or "",
         "PDF Name (auto)": fir_data.get("auto_name") or generate_pdf_name(fir_data),
         "thana": _safe_string(fir_data, "police_station_name"),
         "dist": _safe_string(fir_data, "court_name"),
-        "Complainant Name": _safe_string(fir_data, "complainant_informant_name"),
-        "Complainant Mobile": _safe_string(fir_data, "complainant_mobile"),
         "First Information Contents": contents,
         "IO Name": _safe_string(fir_data, "io_name"),
         "IO Rank": _safe_string(fir_data, "io_rank"),
         "IO Badge No": _safe_string(fir_data, "io_badge_no"),
-        # helper key – stripped before writing to worksheet
-        "_all_vehicle_numbers": fir_data.get("all_vehicle_numbers") or [],
     }
 
 
@@ -95,18 +119,16 @@ _TARGET_WIDTHS = {
     "Police Station Name": 18,
     "FIR No.": 14,
     "Vehicle Number": 16,
+    "Vehicle Number 2": 16,
+    "Vehicle Number 3": 16,
     "IPC Under Section": 16,
     "FIR Date": 12,
     "accident date": 12,
-    "Accident Time From": 10,
-    "Accident Time To": 10,
     "Delay Day": 10,
     "Hyper Link": 12,
     "PDF Name (auto)": 42,
     "thana": 14,
     "dist": 14,
-    "Complainant Name": 28,
-    "Complainant Mobile": 18,
     "First Information Contents": 120,
     "IO Name": 24,
     "IO Rank": 18,
@@ -240,32 +262,10 @@ class LiveExcelWriter:
             next_row_no = self._ws.max_row  # header is row 1, so max_row = data rows + 1
             row_dict = _build_row_dict(fir_data, source_link, next_row_no)
 
-            # Extract and discard the helper key
-            all_vehicles = row_dict.pop("_all_vehicle_numbers", []) or []
-
             # Build the values tuple in the exact column order stored in _all_columns
             values = []
             for col in self._all_columns:
-                if col == "Vehicle Number":
-                    values.append(row_dict.get("Vehicle Number", "NA"))
-                elif col.startswith("Vehicle Number "):
-                    # extra vehicle column – populate if available
-                    extra_idx = int(col.split()[-1]) - 2  # "Vehicle Number 2" → idx 0
-                    prim = (row_dict.get("Vehicle Number") or "").strip().upper()
-                    seen: set = set()
-                    unique_extra: List[str] = []
-                    for v in all_vehicles:
-                        vc = str(v).strip()
-                        if not vc or vc.upper() in ("", "NA", "NONE"):
-                            continue
-                        if vc.upper() == prim:
-                            continue
-                        if vc.upper() not in seen:
-                            seen.add(vc.upper())
-                            unique_extra.append(vc)
-                    values.append(unique_extra[extra_idx] if extra_idx < len(unique_extra) else "")
-                else:
-                    values.append(row_dict.get(col, ""))
+                values.append(row_dict.get(col, ""))
 
             # Append the data row to worksheet
             self._ws.append(values)
@@ -396,44 +396,7 @@ class ExcelReportWriter:
 
     def add_fir_row(self, fir_data: Dict, source_link: str, row_number: int = None) -> None:
         try:
-            fir_date = _safe_string(fir_data, "fir_date")
-            accident_date = _safe_string(fir_data, "accident_date")
-            delay_days = calculate_delay_days(fir_date, accident_date)
-
-            contents = _safe_string(fir_data, "first_information_contents")
-            if contents:
-                contents = re.sub(r"\s*\n\s*", " ", contents)
-                contents = re.sub(r"\s{2,}", " ", contents)
-                contents = contents.strip()
-
-            row = {
-                "No.": row_number or len(self.rows) + 1,
-                "Court Name": _safe_string(fir_data, "court_name"),
-                "Police Station Name": _safe_string(fir_data, "police_station_name"),
-                "FIR No.": _excel_fir_no(fir_data),
-                "Vehicle Number": _safe_string(fir_data, "vehicle_number") or "NA",
-                "IPC Under Section": _safe_string(fir_data, "ipc_section"),
-                "FIR Date": format_date_for_excel(fir_date),
-                "accident date": format_date_for_excel(accident_date),
-                # New fields: accident time (Point 3)
-                "Accident Time From": _safe_string(fir_data, "accident_time_from"),
-                "Accident Time To": _safe_string(fir_data, "accident_time_to"),
-                "Delay Day": delay_days if delay_days is not None else "",
-                "Hyper Link": source_link or "",
-                "PDF Name (auto)": fir_data.get("auto_name") or generate_pdf_name(fir_data),
-                "thana": _safe_string(fir_data, "police_station_name"),
-                "dist": _safe_string(fir_data, "court_name"),
-                # --- New fields: complainant / IO ---
-                "Complainant Name": _safe_string(fir_data, "complainant_informant_name"),
-                "Complainant Mobile": _safe_string(fir_data, "complainant_mobile"),
-                "First Information Contents": contents,
-                "IO Name": _safe_string(fir_data, "io_name"),
-                "IO Rank": _safe_string(fir_data, "io_rank"),
-                "IO Badge No": _safe_string(fir_data, "io_badge_no"),
-                # Helper key: full vehicle list for dynamic columns (removed before DataFrame)
-                "_all_vehicle_numbers": fir_data.get("all_vehicle_numbers") or [],
-            }
-
+            row = _build_row_dict(fir_data, source_link, row_number or len(self.rows) + 1)
             self.rows.append(row)
             logger.info("Added FIR row: %s", fir_data.get("fir_no", "UNKNOWN"))
         except Exception as exc:
@@ -445,61 +408,15 @@ class ExcelReportWriter:
                 logger.warning("No FIR data to write to Excel")
                 return False
 
-            # ── Dynamic Vehicle Number columns ────────────────────────────────
-            # First, process and clean the extra vehicles for each row
-            all_rows_extra_vehicles = []
-            for row in self.rows:
-                all_vehicles = row.pop("_all_vehicle_numbers", []) or []
-                prim = row.get("Vehicle Number", "")
-                prim_clean = prim.strip() if prim else ""
-
-                seen: set = set()
-                unique_extra = []
-                for v in all_vehicles:
-                    v_clean = str(v).strip()
-                    if not v_clean or v_clean.upper() in ("", "NA", "NONE"):
-                        continue
-                    if v_clean.upper() == prim_clean.upper():
-                        continue
-                    if v_clean.upper() not in seen:
-                        seen.add(v_clean.upper())
-                        unique_extra.append(v_clean)
-
-                all_rows_extra_vehicles.append(unique_extra)
-
-            # Determine the maximum number of extra vehicles across all rows
-            max_extra = max(
-                (len(extra) for extra in all_rows_extra_vehicles),
-                default=0,
-            )
-
-            # Build dynamic column headers: "Vehicle Number 2", "Vehicle Number 3", ...
-            extra_vehicle_cols = [
-                f"Vehicle Number {i}" for i in range(2, max_extra + 2)
-            ]
-
-            # Expand each row with the dynamic vehicle values
-            for row, extra_list in zip(self.rows, all_rows_extra_vehicles):
-                for idx, col_name in enumerate(extra_vehicle_cols):
-                    row[col_name] = extra_list[idx] if idx < len(extra_list) else ""
-
-            # ── Build the column list with dynamic vehicle columns injected ──
             from config import EXCEL_COLUMNS
             base_cols = list(EXCEL_COLUMNS)
-            if extra_vehicle_cols:
-                try:
-                    vn_pos = base_cols.index("Vehicle Number")
-                    for offset, col in enumerate(extra_vehicle_cols, start=1):
-                        base_cols.insert(vn_pos + offset, col)
-                except ValueError:
-                    base_cols.extend(extra_vehicle_cols)
 
             df = pd.DataFrame(self.rows)
             df = df.reindex(columns=base_cols, fill_value="")
 
             logger.info("Writing %d FIR records to Excel", len(self.rows))
             df.to_excel(self.output_file, sheet_name="FIR Report", index=False)
-            self._format_excel(self.output_file, extra_vehicle_cols=extra_vehicle_cols)
+            self._format_excel(self.output_file)
 
             logger.info("Excel report created successfully: %s", self.output_file)
             return True
@@ -509,7 +426,7 @@ class ExcelReportWriter:
             print(f"\n[EXCEL ERROR] Error creating Excel report: {exc}\nFull traceback:\n{full_tb}")
             return False
 
-    def _format_excel(self, excel_file: Path, extra_vehicle_cols: list = None) -> None:
+    def _format_excel(self, excel_file: Path) -> None:
         try:
             workbook = load_workbook(excel_file)
             worksheet = workbook.active
@@ -536,37 +453,9 @@ class ExcelReportWriter:
                     cell.border = border
                     cell.alignment = cell_alignment
 
-            target_widths = {
-                "No.": 5,
-                "Court Name": 16,
-                "Police Station Name": 18,
-                "FIR No.": 14,
-                "Vehicle Number": 16,
-                "IPC Under Section": 16,
-                "FIR Date": 12,
-                "accident date": 12,
-                "Accident Time From": 10,
-                "Accident Time To": 10,
-                "Delay Day": 10,
-                "Hyper Link": 12,
-                "PDF Name (auto)": 42,
-                "thana": 14,
-                "dist": 14,
-                "Complainant Name": 28,
-                "Complainant Mobile": 18,
-                "First Information Contents": 120,
-                "IO Name": 24,
-                "IO Rank": 18,
-                "IO Badge No": 14,
-            }
+            target_widths = dict(_TARGET_WIDTHS)
 
             header_vals = {cell.value: cell.column_letter for cell in worksheet[1]}
-
-            # Apply dynamic vehicle columns
-            if extra_vehicle_cols:
-                for col_name in extra_vehicle_cols:
-                    if col_name not in target_widths:
-                        target_widths[col_name] = 16
 
             for header_name, width in target_widths.items():
                 col_letter = header_vals.get(header_name)

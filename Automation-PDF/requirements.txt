@@ -1,12 +1,33 @@
-playwright==1.40.0
-pdfplumber==0.10.3
+# MP Police FIR Automation — PDF Pipeline Requirements
+# Supported Python: 3.10, 3.11, 3.12, 3.13
+# (Python 3.14+ may require source compilation for some packages)
+#
+# Pin policy:
+#   - Use >= for packages with stable APIs (no breaking changes in minor versions)
+#   - Use == only where a specific version has been verified to work
+
+# Playwright — browser automation for PDF download
+playwright>=1.40.0
+
+# PDF extraction
+pdfplumber>=0.10.3
 PyMuPDF>=1.23.8
-pandas==2.1.4
-openpyxl==3.1.5
-python-dateutil==2.8.2
-pytz==2023.3
-requests==2.31.0
+
+# Data / Excel
+pandas>=2.1.4
+openpyxl>=3.1.2
+
+# Date utilities
+python-dateutil>=2.8.2
+pytz>=2023.3
+
+# HTTP
+requests>=2.31.0
+
+# OCR (optional — gracefully disabled if Tesseract binary is not installed)
 pytesseract>=0.3.10
 pdf2image>=1.17.0
 Pillow>=10.0.0
+
+# HTML parsing
 beautifulsoup4>=4.12.0

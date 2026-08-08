@@ -1394,12 +1394,43 @@ class FIRDataExtractor:
             print(f"FIELD: Accident Time From/To | FAIL | ERROR: {str(e)[:100]}")
             logger.warning(f"_extract_accident_times failed: {e}")
 
-        # Extract all unique vehicle numbers (new additive field)
+        # Extract all unique vehicle numbers (new additive field — Strategy 2 source)
         try:
             self._extract_all_vehicle_numbers()
         except Exception as e:
             print(f"FIELD: All Vehicle Numbers | FAIL | ERROR: {str(e)[:100]}")
             logger.warning(f"_extract_all_vehicle_numbers failed: {e}")
+
+        # ── VEHICLE NUMBER EXTRACTION: run all 3 existing strategies ──────────
+        # Strategy 1: _extract_vehicle_numbers() — context-scored, strict format.
+        #             Was defined but never called; now called here.
+        # Strategy 2: all_vehicle_numbers list from _extract_all_vehicle_numbers().
+        # Strategy 3: pdfplumber direct search (handled later in _extract_all_fields_pdfplumber).
+        fir_for_log = self.extracted_data.get('fir_no', '') or 'unknown'
+        try:
+            self._extract_vehicle_numbers()  # Strategy 1
+        except Exception as e:
+            print(f"FIELD: Vehicle Number Strategy 1 | FAIL | ERROR: {str(e)[:100]}")
+            logger.warning(f"_extract_vehicle_numbers (strategy 1) failed: {e}")
+
+        _s1_result = self.extracted_data.get('vehicle_number', '')
+        _s2_list   = self.extracted_data.get('all_vehicle_numbers', []) or []
+        _s2_result = _s2_list[0] if _s2_list else ''
+
+        # Fallback: if Strategy 1 found nothing, promote Strategy 2's first result
+        if not _s1_result and _s2_result:
+            self._set_field('vehicle_number', _s2_result, 0.75)
+            logger.info("Vehicle number set from Strategy 2 (all_vehicle_numbers): %s", _s2_result)
+
+        _final_veh = self.extracted_data.get('vehicle_number', '')
+        # Diagnostic log — concise, no PDF text dump
+        print(f"[VEHICLE CHECK] FIR: {fir_for_log}")
+        print(f"  Strategy 1 (_extract_vehicle_numbers):   {'FOUND: ' + _s1_result if _s1_result else 'NOT FOUND'}")
+        print(f"  Strategy 2 (all_vehicle_numbers list):   {'FOUND: ' + _s2_result if _s2_result else 'NOT FOUND'}")
+        print(f"  Strategy 3 (pdfplumber — later stage):   (runs if still missing after Stage 2)")
+        print(f"  Final Vehicle Number after S1+S2:        {_final_veh if _final_veh else '<blank — S3 may still find it>'}")
+        logger.info("[VEHICLE CHECK] FIR=%s | S1=%r | S2=%r | After_S1_S2=%r",
+                    fir_for_log, _s1_result, _s2_result, _final_veh)
 
         logger.debug(f"Extracted label-based fields: {self.extracted_data}")
 
@@ -2161,8 +2192,8 @@ class FIRDataExtractor:
             self._set_field('vehicle_number', scored[0][1], scored[0][0])
             logger.info("Found vehicle numbers: %s", [vehicle for _confidence, vehicle in scored])
         else:
-            self._set_field('vehicle_number', "", 0.0)
-            logger.debug("No vehicle numbers found")
+            # Do NOT overwrite vehicle_number with empty here — a later strategy may find it.
+            logger.debug("No vehicle numbers found via Strategy 1 (context-scored search)")
 
     def _vehicle_confidence(self, vehicle_number: str) -> float:
         """Score vehicle candidate using nearby text context."""

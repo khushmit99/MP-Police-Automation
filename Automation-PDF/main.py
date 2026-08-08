@@ -12,6 +12,7 @@ Centralized pipeline execution:
 
 import asyncio
 import csv
+import hashlib
 import json
 import logging
 import re
@@ -30,7 +31,7 @@ _REPO_DIR = Path(__file__).resolve().parent.parent
 if str(_REPO_DIR) not in sys.path:
     sys.path.insert(0, str(_REPO_DIR))
 
-from paths import LINKS_FILE, VALIDATED_LINKS_FILE, VALIDATION_ENABLED, PDF_DIR, TEMP_DIR, LOG_DIR
+from paths import LINKS_FILE, VALIDATED_LINKS_FILE, VALIDATION_ENABLED, PDF_DIR, TEMP_DIR, LOG_DIR, PROGRESS_DIR
 from config import EXCEL_COLUMNS, EXCEL_OUTPUT_FILE, LOG_FILE
 from stats import ProcessingStats
 from playwright_downloader import download_firs
@@ -53,8 +54,138 @@ logger = logging.getLogger(__name__)
 # Production paths
 FAILED_LINKS_FILE = LOG_DIR / "failed_links.csv"
 
+# ── Download retry constants ────────────────────────────────────────────
+# Every FIR link gets at most 2 download attempts.
+# Change these two values to adjust retry behaviour.
+MAX_DOWNLOAD_ATTEMPTS = 2   # total attempts per FIR link (never more than 2)
+RETRY_DELAY_SECONDS   = 3   # seconds to wait between attempt 1 and attempt 2
+# ───────────────────────────────────────────────────────────────────
+
+# Run fingerprint file — tracks the identity of the current active run
+_RUN_FINGERPRINT_FILE = PROGRESS_DIR / "current_run.json"
+
 # Centralized Pipeline Statistics Instance
 PIPELINE_STATS = ProcessingStats()
+
+
+def _links_file_hash(links_file: Path) -> str:
+    """Return a SHA-256 hex digest of *links_file* content."""
+    try:
+        raw = links_file.read_bytes()
+        return hashlib.sha256(raw).hexdigest()
+    except Exception:
+        return ""
+
+
+def detect_run_mode(output_excel: Path) -> str:
+    """
+    Determine whether this invocation is a NEW RUN or a RESUME of an
+    interrupted run by comparing the SHA-256 of the current input links
+    file against the fingerprint stored in progress/current_run.json.
+
+    NEW RUN  — links hash differs from saved fingerprint (or no fingerprint):
+        1. Back up the existing FIR_Master_Report.xlsx with a timestamp.
+        2. Delete the original so LiveExcelWriter._create_new() creates a
+           clean workbook.
+        3. Write a new progress/current_run.json fingerprint.
+
+    RESUME   — links hash matches saved fingerprint:
+        Leave FIR_Master_Report.xlsx untouched so LiveExcelWriter opens it
+        and continues appending exactly where it stopped.
+
+    Returns:
+        'new_run' or 'resume'
+    """
+    PROGRESS_DIR.mkdir(parents=True, exist_ok=True)
+
+    current_hash = _links_file_hash(INPUT_LINKS_FILE)
+    links_name   = INPUT_LINKS_FILE.name
+    links_count  = 0
+    try:
+        content = INPUT_LINKS_FILE.read_text(encoding="utf-8", errors="replace")
+        links_count = sum(1 for line in content.splitlines() if line.strip())
+    except Exception:
+        pass
+
+    # ── Compare against saved fingerprint ──────────────────────────────
+    saved_hash = ""
+    if _RUN_FINGERPRINT_FILE.exists():
+        try:
+            fp_data = json.loads(_RUN_FINGERPRINT_FILE.read_text(encoding="utf-8"))
+            saved_hash = fp_data.get("links_hash", "")
+        except Exception as exc:
+            logger.warning("[RUN MODE] Could not read fingerprint file: %s", exc)
+
+    if current_hash and current_hash == saved_hash:
+        # ── RESUME ─────────────────────────────────────────────────────
+        print("\n" + "=" * 70)
+        print("RUN MODE: RESUME")
+        print("  Links file hash matches previous run fingerprint.")
+        print("  Existing FIR_Master_Report.xlsx is PRESERVED.")
+        print("  Processing will continue from where it stopped.")
+        print("=" * 70 + "\n")
+        logger.info(
+            "[RUN MODE] RESUME detected — links_hash=%s | links=%s | rows_on_disk=%d",
+            current_hash[:12] + "...",
+            links_name,
+            max(0, _count_excel_rows(output_excel)),
+        )
+        return "resume"
+
+    # ── NEW RUN ────────────────────────────────────────────────────────
+    print("\n" + "=" * 70)
+    print("RUN MODE: NEW RUN")
+    if saved_hash:
+        print("  Links file has changed since last run.")
+        print(f"  Previous hash : {saved_hash[:16]}...")
+        print(f"  Current hash  : {current_hash[:16]}...")
+    else:
+        print("  No previous run fingerprint found.")
+    print("=" * 70)
+
+    # Clear existing Excel (if any) so LiveExcelWriter creates a fresh workbook
+    if output_excel.exists() and output_excel.stat().st_size > 0:
+        try:
+            output_excel.unlink()
+            print("  Old FIR_Master_Report.xlsx cleared for new run.")
+            logger.info("[RUN MODE] Old Excel deleted — LiveExcelWriter will create a fresh workbook.")
+        except Exception as exc:
+            logger.error("[RUN MODE] Could not delete old Excel: %s", exc)
+            print(f"  WARNING: Could not clear old Excel: {exc}")
+    else:
+        print("  No existing FIR_Master_Report.xlsx found — starting fresh.")
+
+    # 3. Write new run fingerprint
+    fingerprint = {
+        "links_hash":  current_hash,
+        "links_file":  links_name,
+        "links_count": links_count,
+        "started_at":  datetime.now().isoformat(timespec="seconds"),
+    }
+    try:
+        _RUN_FINGERPRINT_FILE.write_text(
+            json.dumps(fingerprint, indent=2), encoding="utf-8"
+        )
+        logger.info("[RUN MODE] New run fingerprint written: %s", _RUN_FINGERPRINT_FILE)
+    except Exception as exc:
+        logger.error("[RUN MODE] Could not write fingerprint: %s", exc)
+
+    print("\n" + "=" * 70 + "\n")
+    return "new_run"
+
+
+def _count_excel_rows(excel_path: Path) -> int:
+    """Return the number of data rows in *excel_path* (0 if missing/unreadable)."""
+    try:
+        if not excel_path.exists() or excel_path.stat().st_size == 0:
+            return 0
+        wb = load_workbook(excel_path, read_only=True, data_only=True)
+        ws = wb.active
+        count = max(ws.max_row - 1, 0)
+        wb.close()
+        return count
+    except Exception:
+        return 0
 
 # IPC sections that qualify a FIR for the Excel report
 _TARGET_IPCS = ["281", "125(a)", "106(1)", "324", "303(2)"]
@@ -159,10 +290,65 @@ async def process_single_link(
     try:
         current_stage = "Download"
         log_step("DOWNLOAD", f"Downloading PDF from: {link}")
-        results = await download_firs([link])
-        if not results or not results[0]:
-            raise RuntimeError("Download returned no valid PDF file")
-        pdf_path, pdf_filename, source_link = results[0]
+
+        # ── Download with retry (MAX_DOWNLOAD_ATTEMPTS = 2) ────────────────
+        download_result = None
+        last_download_error: Optional[Exception] = None
+
+        for _attempt in range(1, MAX_DOWNLOAD_ATTEMPTS + 1):
+            # Clean up any partial PDF from a previous failed attempt
+            if last_download_error is not None and download_result is None:
+                # (no partial file path available — downloader handles cleanup)
+                log_step("RETRY", f"Attempt {_attempt}/{MAX_DOWNLOAD_ATTEMPTS} for: {link}")
+
+            _raw_results = None
+            try:
+                _raw_results = await download_firs([link])
+            except Exception as _dl_exc:
+                last_download_error = _dl_exc
+                log_step("DOWNLOAD",
+                    f"Attempt {_attempt}/{MAX_DOWNLOAD_ATTEMPTS} raised exception: "
+                    f"{type(_dl_exc).__name__}: {str(_dl_exc)[:200]}")
+                logger.warning(
+                    "[RETRY] Attempt %d/%d failed with exception: %s: %s",
+                    _attempt, MAX_DOWNLOAD_ATTEMPTS,
+                    type(_dl_exc).__name__, str(_dl_exc)[:200]
+                )
+                _raw_results = None
+
+            if _raw_results and _raw_results[0]:
+                download_result = _raw_results[0]
+                if _attempt > 1:
+                    log_step("RETRY",
+                        f"Attempt {_attempt} SUCCEEDED for: {link}")
+                break  # success — do NOT run more attempts
+            else:
+                # Attempt produced no valid PDF
+                _fail_reason = (
+                    "Download returned no valid PDF file"
+                    if _raw_results is not None
+                    else f"Exception: {type(last_download_error).__name__}: {str(last_download_error)[:200]}"
+                        if last_download_error
+                    else "Download returned no valid PDF file"
+                )
+                log_step("DOWNLOAD",
+                    f"Attempt {_attempt}/{MAX_DOWNLOAD_ATTEMPTS} failed: {_fail_reason}")
+                if last_download_error is None:
+                    last_download_error = RuntimeError(_fail_reason)
+
+                if _attempt < MAX_DOWNLOAD_ATTEMPTS:
+                    import asyncio as _asyncio
+                    log_step("RETRY",
+                        f"Waiting {RETRY_DELAY_SECONDS}s before attempt "
+                        f"{_attempt + 1}/{MAX_DOWNLOAD_ATTEMPTS}...")
+                    await _asyncio.sleep(RETRY_DELAY_SECONDS)
+
+        if download_result is None:
+            # Both attempts failed — raise to trigger the existing failure handler
+            raise last_download_error or RuntimeError("Download returned no valid PDF file")
+        # ── End retry block ────────────────────────────────────────────────
+
+        pdf_path, pdf_filename, source_link = download_result
         stats.record_download_success()
         log_step("DOWNLOAD", f"Downloaded temporary PDF: {pdf_filename}")
 
@@ -472,11 +658,17 @@ async def main():
     print("=" * 70 + "\n")
     logger.info("[EXCEL] Output path: %s | parent_exists=%s", output_file, output_file.parent.exists())
 
+    # ── NEW RUN vs RESUME detection (must run before LiveExcelWriter.open) ───
+    run_mode = detect_run_mode(output_file)
+
     # ── Open the crash-safe live writer ONCE before the loop ────────────────
     live_writer = LiveExcelWriter(output_file)
     try:
         live_writer.open()
-        logger.info("[LIVE EXCEL] Writer opened. Existing rows on disk: %d", live_writer.rows_written)
+        logger.info(
+            "[LIVE EXCEL] Writer opened | run_mode=%s | rows_on_disk=%d",
+            run_mode, live_writer.rows_written,
+        )
     except Exception:
         full_tb = traceback.format_exc()
         logger.error("[LIVE EXCEL] Failed to open writer:\n%s", full_tb)

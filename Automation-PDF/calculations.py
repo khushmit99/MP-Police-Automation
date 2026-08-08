@@ -120,7 +120,7 @@ class DateCalculator:
         try:
             dt = DateCalculator.parse_date(date_str)
             if dt:
-                return dt.strftime("%d-%b")
+                return dt.strftime("%d-%b-%y")
         except Exception as e:
             logger.debug(f"Could not format date: {e}")
         
