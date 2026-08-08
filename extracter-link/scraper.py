@@ -1520,7 +1520,7 @@ class FIRScraper:
 
             if not self.is_resume_run:
                 # Always start fresh if not resuming
-                links_path.unlink(missing_ok=True)
+                links_path.open("w", encoding="utf-8").close()
                 val_links_path.unlink(missing_ok=True)
                 # Also delete progress file if it exists but is empty
                 Path(self.PROGRESS_FILE).unlink(missing_ok=True)
