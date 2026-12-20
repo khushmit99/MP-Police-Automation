@@ -1,636 +1,361 @@
 @echo off
-setlocal enabledelayedexpansion
+:: ============================================================
+:: MP Police FIR Automation -- One-click Setup (Windows)
+:: ============================================================
+:: * Finds a compatible 64-bit Python (3.12 preferred, 3.13-3.14 ok)
+::   by EXECUTING it and checking the exit code -- never by parsing
+::   text, so the Microsoft Store "python" stub cannot break setup.
+:: * Installs Python 3.12 with winget if nothing compatible exists.
+:: * Creates / reuses ONE virtual environment: Automation-PDF\.venv
+::   (the same one extracter-link\scraper.py --run-pdf uses).
+:: * Safe to re-run: never touches input\, output\, progress\ or
+::   the Chrome login profile.
+:: * Every path is quoted, so spaces in user names / folders work.
+:: ============================================================
 
-:: ============================================================
-:: MP Police FIR Automation -- Setup Script
-:: ============================================================
-:: One-click setup for Windows.
-:: Resolves ALL paths relative to THIS file's directory.
-:: No hardcoded user paths -- portable across machines.
-:: ============================================================
-
-:: Resolve repository root from this batch file's location
+:: Capture the repo folder BEFORE enabling delayed expansion so that
+:: special characters in the path are preserved.
+setlocal DisableDelayedExpansion
 set "REPO_DIR=%~dp0"
-if "!REPO_DIR:~-1!"=="\" set "REPO_DIR=!REPO_DIR:~0,-1!"
+if "%REPO_DIR:~-1%"=="\" set "REPO_DIR=%REPO_DIR:~0,-1%"
+setlocal EnableDelayedExpansion
 
 title MP Police FIR Automation -- Setup
 cd /d "!REPO_DIR!"
+if errorlevel 1 (
+    echo   ERROR: Cannot open the project folder: "!REPO_DIR!"
+    goto :fail_exit
+)
+
+set "VENV_DIR=!REPO_DIR!\Automation-PDF\.venv"
+set "VENV_PY=!VENV_DIR!\Scripts\python.exe"
+set "PDF_REQ=!REPO_DIR!\Automation-PDF\requirements.txt"
+set "LINK_REQ=!REPO_DIR!\extracter-link\requirements.txt"
+set "PROBE_DIR=!TEMP!"
+if not defined PROBE_DIR set "PROBE_DIR=!REPO_DIR!"
+set "PROBE_FILE=!PROBE_DIR!\mpfir_pyprobe_!RANDOM!.txt"
+set "PY_EXE="
+set "SETUP_OK=1"
+
+:: Python snippet: exit 0 and print sys.executable only for 64-bit 3.12-3.14
+set "PY_CHECK=import sys; v=sys.version_info[:2]; ok=(3,12)<=v<=(3,14) and sys.maxsize>2**32; print(sys.executable if ok else ''); sys.exit(0 if ok else 1)"
 
 echo.
 echo ====================================================
 echo   MP Police FIR Automation -- Setup
 echo ====================================================
-echo   Repository : !REPO_DIR!
+echo   Project folder : "!REPO_DIR!"
+echo   Virtual env    : "!VENV_DIR!"
 echo ====================================================
 echo.
 
-:: Track overall failure state
-set "SETUP_OK=1"
-
 :: ============================================================
-:: [1/9] Environment sanity check
+:: [1/7] Python
 :: ============================================================
-echo [1/9] Checking Windows environment...
+echo [1/7] Looking for Python 3.12 - 3.13 and 3.14 are also accepted...
+call :find_python
+if defined PY_EXE goto :python_ok
 
-if "!REPO_DIR!"=="" (
-    echo.
-    echo   ERROR: REPO_DIR could not be determined.
-    echo   Please run this script as: setup.bat
-    echo.
-    pause
-    exit /b 1
-)
+echo   No compatible 64-bit Python 3.12 - 3.14 was found.
+call :install_python_winget
+call :find_python
+if defined PY_EXE goto :python_ok
 
-echo   Environment OK.
-echo.
+call :python_install_help
+goto :fail_exit
 
-:: ============================================================
-:: [2/9] Python 3.12 detection and installation
-:: ============================================================
-echo [2/9] Checking Python 3.12...
-
-set "PY312_EXE="
-
-:: --- Try py launcher first (most reliable on Windows) ---
-py -3.12 --version >nul 2>&1
-if %errorlevel% equ 0 (
-    for /f "tokens=*" %%v in ('py -3.12 --version 2^>^&1') do set "PY312_VER=%%v"
-    echo   Found via py launcher: !PY312_VER!
-    set "PY312_EXE=py -3.12"
-    goto :py312_found
-)
-
-:: --- Try common install locations ---
-for %%p in (
-    "%LOCALAPPDATA%\Programs\Python\Python312\python.exe"
-    "%LOCALAPPDATA%\Python\Python312\python.exe"
-    "C:\Python312\python.exe"
-    "C:\Program Files\Python312\python.exe"
-    "C:\Program Files (x86)\Python312\python.exe"
-    "%APPDATA%\Python\Python312\python.exe"
-) do (
-    if exist %%p (
-        for /f "tokens=2 delims= " %%v in ('%%p --version 2^>^&1') do (
-            echo %%v | findstr /b "3.12" >nul 2>&1
-            if !errorlevel! equ 0 (
-                echo   Found at: %%~p
-                set "PY312_EXE=%%~p"
-                goto :py312_found
-            )
-        )
-    )
-)
-
-:: --- Not found -- attempt winget install ---
-echo.
-echo   Compatible Python 3.12 was not found.
-echo   Setup will install Python 3.12 via winget...
-echo.
-
-where winget >nul 2>&1
-if %errorlevel% equ 0 (
-    echo   Installing Python 3.12 (this may take a few minutes)...
-    winget install --id Python.Python.3.12 -e --scope user --accept-source-agreements --accept-package-agreements
-    if !errorlevel! neq 0 (
-        echo.
-        echo   WARNING: winget reported a non-zero exit. Checking if Python 3.12 appeared...
-    )
-    :: Refresh PATH for this session
-    for /f "skip=2 tokens=3*" %%a in ('reg query "HKCU\Environment" /v PATH 2^>nul') do (
-        set "HKCU_PATH=%%a %%b"
-    )
-    set "PATH=!PATH!;!HKCU_PATH!"
-    :: Re-check py launcher after install
-    py -3.12 --version >nul 2>&1
-    if !errorlevel! equ 0 (
-        for /f "tokens=*" %%v in ('py -3.12 --version 2^>^&1') do set "PY312_VER=%%v"
-        echo   Python 3.12 installed successfully: !PY312_VER!
-        set "PY312_EXE=py -3.12"
-        goto :py312_found
-    )
-    :: Try common path after winget install
-    for %%p in (
-        "%LOCALAPPDATA%\Programs\Python\Python312\python.exe"
-        "%LOCALAPPDATA%\Python\Python312\python.exe"
-    ) do (
-        if exist %%p (
-            for /f "tokens=2 delims= " %%v in ('%%p --version 2^>^&1') do (
-                echo %%v | findstr /b "3.12" >nul 2>&1
-                if !errorlevel! equ 0 (
-                    echo   Found at: %%~p
-                    set "PY312_EXE=%%~p"
-                    goto :py312_found
-                )
-            )
-        )
-    )
-) else (
-    echo.
-    echo   winget is not available on this system.
-)
-
-:: --- winget failed or unavailable -- fallback: download from python.org ---
-echo.
-echo   Attempting to download Python 3.12 installer from python.org...
-set "PY312_INSTALLER=!REPO_DIR!\py312_installer.exe"
-powershell -ExecutionPolicy Bypass -Command "Invoke-WebRequest -Uri 'https://www.python.org/ftp/python/3.12.9/python-3.12.9-amd64.exe' -OutFile '!PY312_INSTALLER!' -UseBasicParsing"
-if exist "!PY312_INSTALLER!" (
-    echo   Running Python 3.12 installer (silent)...
-    "!PY312_INSTALLER!" /quiet InstallAllUsers=0 PrependPath=1 Include_launcher=1
-    del /f /q "!PY312_INSTALLER!" 2>nul
-    :: Refresh PATH
-    for /f "skip=2 tokens=3*" %%a in ('reg query "HKCU\Environment" /v PATH 2^>nul') do (
-        set "HKCU_PATH=%%a %%b"
-    )
-    set "PATH=!PATH!;!HKCU_PATH!"
-    py -3.12 --version >nul 2>&1
-    if !errorlevel! equ 0 (
-        for /f "tokens=*" %%v in ('py -3.12 --version 2^>^&1') do set "PY312_VER=%%v"
-        echo   Python 3.12 installed: !PY312_VER!
-        set "PY312_EXE=py -3.12"
-        goto :py312_found
-    )
-    for %%p in (
-        "%LOCALAPPDATA%\Programs\Python\Python312\python.exe"
-        "%LOCALAPPDATA%\Python\Python312\python.exe"
-    ) do (
-        if exist %%p (
-            set "PY312_EXE=%%~p"
-            goto :py312_found
-        )
-    )
-)
-
-:: --- Complete failure ---
-echo.
-echo ====================================================
-echo   SETUP FAILED -- Python 3.12 not found or installed
-echo ====================================================
-echo.
-echo   WHAT FAILED : Python 3.12 not installed
-echo   WHY         : winget and direct download both failed,
-echo                 or Python 3.12 is not registering with
-echo                 the Windows py launcher.
-echo.
-echo   HOW TO FIX  :
-echo     1. Go to https://www.python.org/downloads/release/python-3129/
-echo     2. Download "Windows installer (64-bit)"
-echo     3. Run the installer -- check "Add Python to PATH"
-echo        and "Install the Python Launcher for all users"
-echo     4. Restart your terminal and run setup.bat again.
-echo.
-echo   DO NOT continue with Python 3.14 -- greenlet and other
-echo   binary packages may fail to load on 3.14.
-echo.
-pause
-exit /b 1
-
-:py312_found
-echo   Python 3.12 : OK  (using: !PY312_EXE!)
+:python_ok
+echo   Using Python : "!PY_EXE!"
+"!PY_EXE!" --version
 echo.
 
 :: ============================================================
-:: [3/9] Virtual environment -- create or recreate with 3.12
+:: [2/7] Virtual environment
 :: ============================================================
-echo [3/9] Setting up virtual environment (.venv)...
+echo [2/7] Preparing virtual environment...
+if exist "!REPO_DIR!\.venv\Scripts\python.exe" echo   NOTE: An old unused "!REPO_DIR!\.venv" exists. It is safe to delete.
 
-set "VENV_DIR=!REPO_DIR!\.venv"
-set "VENV_PY=!VENV_DIR!\Scripts\python.exe"
-set "VENV_PIP=!VENV_DIR!\Scripts\pip.exe"
+if not exist "!VENV_DIR!\" goto :venv_create
+if not exist "!VENV_PY!" goto :venv_rebuild
 
-:: Check if existing venv was built with an incompatible Python version
-if exist "!VENV_PY!" (
-    for /f "tokens=2 delims= " %%v in ('"!VENV_PY!" --version 2^>^&1') do set "EXISTING_VER=%%v"
-    echo   Existing .venv Python: !EXISTING_VER!
-    echo !EXISTING_VER! | findstr /b "3.12" >nul 2>&1
-    if !errorlevel! neq 0 (
-        echo.
-        echo   WARNING: Existing .venv uses Python !EXISTING_VER! which is incompatible.
-        echo   Removing and recreating .venv with Python 3.12...
-        echo.
-        rmdir /s /q "!VENV_DIR!"
-        if exist "!VENV_DIR!" (
-            echo   ERROR: Could not remove old .venv. Please delete it manually:
-            echo     rmdir /s /q "!VENV_DIR!"
-            pause
-            exit /b 1
-        )
-        echo   Old .venv removed.
-    ) else (
-        echo   Existing .venv is Python 3.12 -- reusing.
-        goto :venv_ready
-    )
+"!VENV_PY!" -c "!PY_CHECK!" >nul 2>&1
+if !errorlevel! equ 0 goto :venv_reuse
+
+echo   Existing .venv uses an incompatible or broken Python:
+"!VENV_PY!" --version 2>nul
+
+:venv_rebuild
+echo   Rebuilding .venv - your input, output and progress files are NOT touched...
+rmdir /s /q "!VENV_DIR!" >nul 2>&1
+if exist "!VENV_DIR!\" (
+    echo.
+    echo   ERROR: Could not remove the old virtual environment:
+    echo     "!VENV_DIR!"
+    echo   Close VS Code, terminals and any running scraper, then run setup.bat again.
+    goto :fail_exit
 )
 
-:: Create fresh .venv using Python 3.12
-echo   Creating .venv with Python 3.12...
-!PY312_EXE! -m venv "!VENV_DIR!"
-if %errorlevel% neq 0 (
+:venv_create
+echo   Creating .venv ...
+"!PY_EXE!" -m venv "!VENV_DIR!"
+if !errorlevel! neq 0 (
     echo.
-    echo   ERROR: Failed to create virtual environment.
-    echo   Tried: !PY312_EXE! -m venv "!VENV_DIR!"
-    echo.
-    echo   Possible fix: ensure the venv module is available:
-    echo     !PY312_EXE! -m ensurepip --upgrade
-    echo.
-    pause
-    exit /b 1
+    echo   ERROR: Failed to create the virtual environment at:
+    echo     "!VENV_DIR!"
+    goto :fail_exit
 )
-echo   .venv created: !VENV_DIR!
+echo   .venv created.
+goto :venv_ready
+
+:venv_reuse
+echo   Existing .venv is compatible - reusing it.
 
 :venv_ready
-:: Confirm venv Python responds
-"!VENV_PY!" --version >nul 2>&1
-if %errorlevel% neq 0 (
-    echo.
-    echo   ERROR: .venv\Scripts\python.exe does not respond.
-    echo   Delete .venv and run setup.bat again.
-    echo.
-    pause
-    exit /b 1
-)
-for /f "tokens=*" %%v in ('"!VENV_PY!" --version 2^>^&1') do echo   .venv Python: %%v
-echo.
-
-:: ============================================================
-:: [4/9] Install Python dependencies
-:: ============================================================
-echo [4/9] Installing Python dependencies...
-
-echo   Upgrading pip, setuptools, wheel...
-"!VENV_PY!" -m pip install --upgrade pip setuptools wheel --quiet
-if %errorlevel% neq 0 (
-    echo   WARNING: pip upgrade had issues. Continuing anyway...
-)
-echo   pip upgraded.
-
-echo.
-echo   Installing extracter-link requirements...
-if exist "!REPO_DIR!\extracter-link\requirements.txt" (
-    "!VENV_PY!" -m pip install -r "!REPO_DIR!\extracter-link\requirements.txt"
-    if !errorlevel! neq 0 (
-        echo.
-        echo   ERROR: Failed to install extracter-link\requirements.txt
-        echo   Check your internet connection and the requirements file.
-        echo.
-        pause
-        exit /b 1
-    )
-    echo   extracter-link dependencies: OK
-) else (
-    echo   WARNING: extracter-link\requirements.txt not found -- skipping.
-)
-
-echo.
-echo   Installing Automation-PDF requirements...
-if exist "!REPO_DIR!\Automation-PDF\requirements.txt" (
-    "!VENV_PY!" -m pip install -r "!REPO_DIR!\Automation-PDF\requirements.txt"
-    if !errorlevel! neq 0 (
-        echo.
-        echo   ERROR: Failed to install Automation-PDF\requirements.txt
-        echo   Check your internet connection and the requirements file.
-        echo.
-        pause
-        exit /b 1
-    )
-    echo   Automation-PDF dependencies: OK
-) else (
-    echo   WARNING: Automation-PDF\requirements.txt not found -- skipping.
-)
-
-echo.
-echo   All Python dependencies installed.
-echo.
-
-:: ============================================================
-:: [5/9] Playwright -- verify import and install Chromium
-:: ============================================================
-echo [5/9] Installing Playwright Chromium browser...
-
-echo   Verifying Playwright import...
-"!VENV_PY!" -c "from playwright.sync_api import sync_playwright; print('Playwright import OK')"
-if %errorlevel% neq 0 (
-    echo.
-    echo   Playwright import FAILED. Attempting clean reinstall...
-    "!VENV_PY!" -m pip uninstall playwright -y >nul 2>&1
-    "!VENV_PY!" -m pip install playwright
-    "!VENV_PY!" -c "from playwright.sync_api import sync_playwright; print('Playwright import OK')"
-    if !errorlevel! neq 0 (
-        echo.
-        echo   ERROR: Playwright import still failing after reinstall.
-        echo   This may indicate a greenlet/DLL issue.
-        echo   Ensure Python 3.12 is being used (not 3.14).
-        echo.
-        set "SETUP_OK=0"
-    )
-)
-
-echo   Installing Chromium (this may take a few minutes)...
-"!VENV_PY!" -m playwright install chromium
-if %errorlevel% neq 0 (
-    echo.
-    echo   ERROR: Playwright Chromium installation failed.
-    echo   Check your internet connection and try:
-    echo     .venv\Scripts\python.exe -m playwright install chromium
-    echo.
-    set "SETUP_OK=0"
-) else (
-    echo   Playwright Chromium: OK
-)
-echo.
-
-:: ============================================================
-:: [6/9] Verify installed modules
-:: ============================================================
-echo [6/9] Verifying installed modules...
-
-set "MOD_FAIL=0"
-
-"!VENV_PY!" -c "import playwright; print('  playwright   : OK')" 2>nul
-if %errorlevel% neq 0 (
-    echo   playwright   : FAIL
-    set "MOD_FAIL=1"
-    set "SETUP_OK=0"
-)
-
-"!VENV_PY!" -c "import greenlet; print('  greenlet     : OK')" 2>nul
-if %errorlevel% neq 0 (
-    echo   greenlet     : FAIL  (DLL load error -- wrong Python version?)
-    set "MOD_FAIL=1"
-    set "SETUP_OK=0"
-)
-
-"!VENV_PY!" -c "import fitz; print('  PyMuPDF/fitz : OK')" 2>nul
-if %errorlevel% neq 0 (
-    echo   PyMuPDF/fitz : FAIL
-    set "MOD_FAIL=1"
-    set "SETUP_OK=0"
-)
-
-"!VENV_PY!" -c "import openpyxl; print('  openpyxl     : OK')" 2>nul
-if %errorlevel% neq 0 (
-    echo   openpyxl     : FAIL
-    set "MOD_FAIL=1"
-    set "SETUP_OK=0"
-)
-
-"!VENV_PY!" -c "import pdfplumber; print('  pdfplumber   : OK')" 2>nul
-if %errorlevel% neq 0 (
-    echo   pdfplumber   : FAIL
-    set "MOD_FAIL=1"
-    set "SETUP_OK=0"
-)
-
-"!VENV_PY!" -c "import pandas; print('  pandas       : OK')" 2>nul
-if %errorlevel% neq 0 (
-    echo   pandas       : FAIL
-    set "MOD_FAIL=1"
-    set "SETUP_OK=0"
-)
-
-"!VENV_PY!" -c "import PIL; print('  Pillow       : OK')" 2>nul
-if %errorlevel% neq 0 (
-    echo   Pillow       : FAIL
-    set "MOD_FAIL=1"
-    set "SETUP_OK=0"
-)
-
-"!VENV_PY!" -c "import requests; print('  requests     : OK')" 2>nul
-if %errorlevel% neq 0 (
-    echo   requests     : FAIL
-    set "MOD_FAIL=1"
-    set "SETUP_OK=0"
-)
-
-if "!MOD_FAIL!"=="1" (
-    echo.
-    echo   One or more modules failed to import. See FAIL lines above.
-    echo   This may indicate a Python version mismatch.
-    echo   Ensure the .venv was created with Python 3.12.
-)
-echo.
-
-:: ============================================================
-:: [7/9] Create runtime folders via paths.py
-:: ============================================================
-echo [7/9] Creating runtime folders...
-
-:: NOTE: paths.py calls ensure_directories() on import automatically.
-:: We use a single-line python -c command to avoid BAT/Python
-:: multiline syntax collisions.
-"!VENV_PY!" -c "import sys; sys.path.insert(0, r'!REPO_DIR!'); import paths; print('  Runtime folders ready')"
-if %errorlevel% neq 0 (
-    echo.
-    echo   ERROR: paths.py could not initialize runtime folders.
-    echo   Check that paths.py exists at: !REPO_DIR!\paths.py
-    echo.
-    set "SETUP_OK=0"
-) else (
-    echo   paths.py initialized successfully.
-)
-
-:: Ensure Chrome profile directory exists for scraper
-if not exist "!REPO_DIR!\extracter-link\.chrome-profile" (
-    mkdir "!REPO_DIR!\extracter-link\.chrome-profile" 2>nul
-    echo   Created: extracter-link\.chrome-profile
-)
-
-:: Belt-and-braces: ensure input\links.txt exists
-if not exist "!REPO_DIR!\input\links.txt" (
-    echo. 2>"!REPO_DIR!\input\links.txt"
-    echo   Created: input\links.txt
-)
-echo.
-
-:: ============================================================
-:: [8/9] Final validation -- [PASS]/[FAIL] per check
-:: ============================================================
-echo [8/9] Running final environment validation...
-echo.
-
-set "VAL_FAIL=0"
-
-:: Check 1: Python version is 3.12.x
-for /f "tokens=2 delims= " %%v in ('"!VENV_PY!" --version 2^>^&1') do set "VENV_PYVER=%%v"
-echo !VENV_PYVER! | findstr /b "3.12" >nul 2>&1
-if %errorlevel% equ 0 (
-    echo   [PASS] Python version: !VENV_PYVER!
-) else (
-    echo   [FAIL] Python version is !VENV_PYVER! -- expected 3.12.x
-    set "VAL_FAIL=1"
-    set "SETUP_OK=0"
-)
-
-:: Check 2: .venv exists
-if exist "!VENV_DIR!" (
-    echo   [PASS] .venv exists
-) else (
-    echo   [FAIL] .venv is missing
-    set "VAL_FAIL=1"
-    set "SETUP_OK=0"
-)
-
-:: Check 3: .venv Python works
-"!VENV_PY!" --version >nul 2>&1
-if %errorlevel% equ 0 (
-    echo   [PASS] .venv Python works
-) else (
-    echo   [FAIL] .venv Python does not respond
-    set "VAL_FAIL=1"
-    set "SETUP_OK=0"
-)
-
-:: Check 4: pip works
 "!VENV_PY!" -m pip --version >nul 2>&1
-if %errorlevel% equ 0 (
-    echo   [PASS] pip works
-) else (
-    echo   [FAIL] pip does not work inside .venv
-    set "VAL_FAIL=1"
-    set "SETUP_OK=0"
+if !errorlevel! neq 0 (
+    echo   pip missing inside .venv - restoring with ensurepip...
+    "!VENV_PY!" -m ensurepip --upgrade
 )
-
-:: Check 5: PyMuPDF
-"!VENV_PY!" -c "import fitz" >nul 2>&1
-if %errorlevel% equ 0 (
-    echo   [PASS] PyMuPDF (fitz) imports
-) else (
-    echo   [FAIL] PyMuPDF (fitz) import failed
-    set "VAL_FAIL=1"
-    set "SETUP_OK=0"
+"!VENV_PY!" -m pip --version >nul 2>&1
+if !errorlevel! neq 0 (
+    echo   ERROR: pip is not working inside .venv. Delete "!VENV_DIR!" and run setup.bat again.
+    goto :fail_exit
 )
-
-:: Check 6: openpyxl
-"!VENV_PY!" -c "import openpyxl" >nul 2>&1
-if %errorlevel% equ 0 (
-    echo   [PASS] openpyxl imports
-) else (
-    echo   [FAIL] openpyxl import failed
-    set "VAL_FAIL=1"
-    set "SETUP_OK=0"
-)
-
-:: Check 7: greenlet
-"!VENV_PY!" -c "import greenlet" >nul 2>&1
-if %errorlevel% equ 0 (
-    echo   [PASS] greenlet imports
-) else (
-    echo   [FAIL] greenlet import failed -- DLL load issue likely
-    set "VAL_FAIL=1"
-    set "SETUP_OK=0"
-)
-
-:: Check 8: Playwright
-"!VENV_PY!" -c "import playwright" >nul 2>&1
-if %errorlevel% equ 0 (
-    echo   [PASS] Playwright imports
-) else (
-    echo   [FAIL] Playwright import failed
-    set "VAL_FAIL=1"
-    set "SETUP_OK=0"
-)
-
-:: Check 9: Playwright Chromium installed
-"!VENV_PY!" -m playwright install --dry-run chromium >nul 2>&1
-if %errorlevel% equ 0 (
-    echo   [PASS] Playwright Chromium installed
-) else (
-    "!VENV_PY!" -c "from playwright.sync_api import sync_playwright; p=sync_playwright().start(); p.stop()" >nul 2>&1
-    if !errorlevel! equ 0 (
-        echo   [PASS] Playwright Chromium installed
-    ) else (
-        echo   [WARN] Playwright Chromium check inconclusive (may still work)
-    )
-)
-
-:: Checks 10-16: Runtime folders
-for %%d in (
-    "!REPO_DIR!\input"
-    "!REPO_DIR!\output"
-    "!REPO_DIR!\output\PDFs"
-    "!REPO_DIR!\output\logs"
-    "!REPO_DIR!\temp"
-    "!REPO_DIR!\progress"
-    "!REPO_DIR!\archive"
-) do (
-    if exist %%d (
-        echo   [PASS] %%~d exists
-    ) else (
-        echo   [FAIL] %%~d is MISSING
-        set "VAL_FAIL=1"
-        set "SETUP_OK=0"
-    )
-)
-
-:: Check 17: input\links.txt
-if exist "!REPO_DIR!\input\links.txt" (
-    echo   [PASS] input\links.txt exists
-) else (
-    echo   [FAIL] input\links.txt is missing
-    set "VAL_FAIL=1"
-    set "SETUP_OK=0"
-)
-
 echo.
 
 :: ============================================================
-:: [9/9] Tesseract OCR (optional -- OCR fallback only)
+:: [3/7] pip / setuptools / wheel
 :: ============================================================
-echo [9/9] Checking Tesseract OCR (optional)...
+echo [3/7] Upgrading pip, setuptools and wheel...
+"!VENV_PY!" -m pip install --upgrade pip setuptools wheel --disable-pip-version-check
+if !errorlevel! neq 0 echo   WARNING: pip upgrade failed - continuing with the existing version.
+echo.
+
+:: ============================================================
+:: [4/7] Project requirements
+:: ============================================================
+echo [4/7] Installing project requirements...
+set "REQ_ARGS="
+if exist "!PDF_REQ!" set REQ_ARGS=!REQ_ARGS! -r "!PDF_REQ!"
+if exist "!LINK_REQ!" set REQ_ARGS=!REQ_ARGS! -r "!LINK_REQ!"
+if not defined REQ_ARGS (
+    echo   ERROR: No requirements.txt found in Automation-PDF or extracter-link.
+    goto :fail_exit
+)
+
+"!VENV_PY!" -m pip install --disable-pip-version-check !REQ_ARGS!
+if !errorlevel! equ 0 goto :reqs_ok
+echo.
+echo   First install attempt failed - retrying once...
+"!VENV_PY!" -m pip install --disable-pip-version-check !REQ_ARGS!
+if !errorlevel! equ 0 goto :reqs_ok
+echo.
+echo   ERROR: Could not install the Python packages.
+echo   Check the internet connection - or proxy / firewall - and run setup.bat again.
+goto :fail_exit
+
+:reqs_ok
+echo   Requirements installed.
+echo.
+
+:: ============================================================
+:: [5/7] Verify the environment
+:: ============================================================
+echo [5/7] Verifying installed modules...
+call :check_mod "playwright.sync_api" "Playwright"
+call :check_mod "greenlet"            "greenlet"
+call :check_mod "fitz"                "PyMuPDF"
+call :check_mod "pdfplumber"          "pdfplumber"
+call :check_mod "pandas"              "pandas"
+call :check_mod "openpyxl"            "openpyxl"
+call :check_mod "PIL"                 "Pillow"
+call :check_mod "pytesseract"         "pytesseract"
+call :check_mod "pdf2image"           "pdf2image"
+call :check_mod "bs4"                 "beautifulsoup4"
+call :check_mod "requests"            "requests"
+call :check_mod "dateutil"            "python-dateutil"
+echo.
+
+:: ============================================================
+:: [6/7] Playwright Chromium
+:: ============================================================
+echo [6/7] Installing Playwright Chromium - skipped automatically if already present...
+"!VENV_PY!" -m playwright install chromium
+if !errorlevel! neq 0 (
+    echo   [FAIL] Playwright Chromium install failed. Retry later with:
+    echo     "!VENV_PY!" -m playwright install chromium
+    set "SETUP_OK=0"
+) else (
+    echo   [PASS] Playwright Chromium
+)
+echo.
+
+:: ============================================================
+:: [7/7] Runtime folders and external tools
+:: ============================================================
+echo [7/7] Preparing runtime folders...
+:: paths.py creates input\, output\, output\PDFs, output\logs, temp\,
+:: progress\, archive\ and an empty input\links.txt ONLY if missing.
+"!VENV_PY!" -c "import paths; print('  [PASS] Runtime folders ready')"
+if !errorlevel! neq 0 (
+    echo   [FAIL] paths.py could not create the runtime folders.
+    set "SETUP_OK=0"
+)
+if not exist "!REPO_DIR!\extracter-link\.chrome-profile\" mkdir "!REPO_DIR!\extracter-link\.chrome-profile" >nul 2>&1
+
+set "CHROME_FOUND=0"
+if exist "%ProgramFiles%\Google\Chrome\Application\chrome.exe" set "CHROME_FOUND=1"
+if exist "%ProgramFiles(x86)%\Google\Chrome\Application\chrome.exe" set "CHROME_FOUND=1"
+if exist "%LOCALAPPDATA%\Google\Chrome\Application\chrome.exe" set "CHROME_FOUND=1"
+if "!CHROME_FOUND!"=="1" (
+    echo   [PASS] Google Chrome found
+) else (
+    echo   [WARN] Google Chrome not found - the link scraper needs it: https://www.google.com/chrome/
+)
+
 set "TESS_FOUND=0"
 where tesseract >nul 2>&1
-if %errorlevel% equ 0 (
-    set "TESS_FOUND=1"
-)
-if "!TESS_FOUND!"=="0" (
-    if exist "C:\Program Files\Tesseract-OCR\tesseract.exe"       set "TESS_FOUND=1"
-    if exist "C:\Program Files (x86)\Tesseract-OCR\tesseract.exe" set "TESS_FOUND=1"
-)
+if !errorlevel! equ 0 set "TESS_FOUND=1"
+if exist "%ProgramFiles%\Tesseract-OCR\tesseract.exe" set "TESS_FOUND=1"
+if exist "%ProgramFiles(x86)%\Tesseract-OCR\tesseract.exe" set "TESS_FOUND=1"
 if "!TESS_FOUND!"=="1" (
-    echo   Tesseract: FOUND  (OCR fully enabled)
+    echo   [PASS] Tesseract OCR found
 ) else (
-    echo   Tesseract: NOT FOUND  (OCR fallback only -- PyMuPDF text extraction still works)
-    echo   To enable full OCR: https://github.com/UB-Mannheim/tesseract/wiki
+    echo   [WARN] Tesseract OCR not found - OCR fallback disabled: https://github.com/UB-Mannheim/tesseract/wiki
 )
 echo.
 
 :: ============================================================
-:: RESULT
+:: Result
 :: ============================================================
+if exist "!PROBE_FILE!" del /f /q "!PROBE_FILE!" >nul 2>&1
 echo ====================================================
 if "!SETUP_OK!"=="1" (
     echo   SETUP COMPLETE
     echo ====================================================
     echo.
-    echo   Environment ready.  Python 3.12 .venv is at:
-    echo     !VENV_DIR!
+    echo   Full pipeline - scrape links, then download and extract PDFs:
+    echo     "!VENV_PY!" "!REPO_DIR!\extracter-link\scraper.py" --run-pdf
     echo.
-    echo   To run the full pipeline:
-    echo     !VENV_DIR!\Scripts\python.exe extracter-link\scraper.py --run-pdf
-    echo.
-    echo   To run stages separately:
-    echo     !VENV_DIR!\Scripts\python.exe extracter-link\scraper.py
-    echo     !VENV_DIR!\Scripts\python.exe Automation-PDF\main.py
-    echo.
-    echo   Always run from the repository root:
-    echo     !REPO_DIR!
+    echo   Run the stages separately:
+    echo     "!VENV_PY!" "!REPO_DIR!\extracter-link\scraper.py"
+    echo     "!VENV_PY!" "!REPO_DIR!\Automation-PDF\main.py"
     echo.
     echo ====================================================
-) else (
-    echo   SETUP FAILED
-    echo ====================================================
-    echo.
-    echo   One or more checks above were marked [FAIL].
-    echo   Review the [FAIL] lines for WHAT FAILED and WHY.
-    echo.
-    echo   Common fixes:
-    echo     - Python version must be 3.12 (not 3.14)
-    echo     - Delete .venv and run setup.bat again
-    echo     - Check internet connection for package downloads
-    echo     - Run setup.bat as Administrator if permission errors
-    echo.
-    echo ====================================================
+    pause
+    endlocal & endlocal & exit /b 0
 )
-
+echo   SETUP FINISHED WITH ERRORS
+echo ====================================================
+echo.
+echo   Review the [FAIL] lines above. Common fixes:
+echo     - Check the internet connection and run setup.bat again
+echo     - Close VS Code / terminals using the .venv, then re-run
+echo     - Delete "!VENV_DIR!" and run setup.bat again
+echo.
 pause
-endlocal
+endlocal & endlocal & exit /b 1
+
+
+:: ============================================================
+:: Subroutines
+:: ============================================================
+
+:fail_exit
+if exist "!PROBE_FILE!" del /f /q "!PROBE_FILE!" >nul 2>&1
+echo.
+echo ====================================================
+echo   SETUP FAILED - see the message above.
+echo ====================================================
+echo.
+pause
+endlocal & endlocal & exit /b 1
+
+:find_python
+:: Fills PY_EXE with the full path of a compatible python.exe, or leaves it empty.
+set "PY_EXE="
+:: 1. Windows "py" launcher, in order of preference
+for %%V in (3.12 3.13 3.14) do (
+    if not defined PY_EXE call :probe_launcher "py" %%V
+    if not defined PY_EXE call :probe_launcher "%LOCALAPPDATA%\Programs\Python\Launcher\py.exe" %%V
+    if not defined PY_EXE call :probe_launcher "%SystemRoot%\py.exe" %%V
+)
+:: 2. Standard install folders: python.org / winget, and the Python install manager
+for %%D in (Python312 Python313 Python314) do (
+    if not defined PY_EXE call :probe_exe "%LOCALAPPDATA%\Programs\Python\%%D\python.exe"
+    if not defined PY_EXE call :probe_exe "%ProgramFiles%\%%D\python.exe"
+    if not defined PY_EXE call :probe_exe "%SystemDrive%\%%D\python.exe"
+)
+for %%V in (3.12 3.13 3.14) do (
+    if not defined PY_EXE call :probe_exe "%LOCALAPPDATA%\Python\pythoncore-%%V-64\python.exe"
+)
+:: 3. Anything named python / python3 on PATH. The Microsoft Store stub
+::    simply fails the exit-code check and is skipped.
+if not defined PY_EXE for /f "delims=" %%P in ('where python 2^>nul') do (
+    if not defined PY_EXE call :probe_exe "%%P"
+)
+if not defined PY_EXE for /f "delims=" %%P in ('where python3 2^>nul') do (
+    if not defined PY_EXE call :probe_exe "%%P"
+)
+goto :eof
+
+:probe_launcher
+:: %1 = launcher name or full path, %2 = version such as 3.12
+if defined PY_EXE goto :eof
+if /i not "%~1"=="py" if not exist "%~1" goto :eof
+"%~1" -%~2 -c "!PY_CHECK!" > "!PROBE_FILE!" 2>nul
+if !errorlevel! neq 0 goto :eof
+call :accept_probe
+goto :eof
+
+:probe_exe
+:: %1 = full path to python.exe
+if defined PY_EXE goto :eof
+if not exist "%~1" goto :eof
+"%~1" -c "!PY_CHECK!" > "!PROBE_FILE!" 2>nul
+if !errorlevel! neq 0 goto :eof
+call :accept_probe
+goto :eof
+
+:accept_probe
+set "CAND="
+if exist "!PROBE_FILE!" set /p CAND=<"!PROBE_FILE!"
+if not defined CAND goto :eof
+if not exist "!CAND!" goto :eof
+set "PY_EXE=!CAND!"
+goto :eof
+
+:install_python_winget
+where winget >nul 2>&1
+if !errorlevel! neq 0 (
+    echo   winget is not available on this PC - cannot install Python automatically.
+    goto :eof
+)
+echo   Installing Python 3.12 - 64-bit, current user only - with winget.
+echo   This can take a few minutes, please wait...
+winget install --id Python.Python.3.12 --exact --scope user --silent --accept-package-agreements --accept-source-agreements
+set "WINGET_RC=!errorlevel!"
+if not "!WINGET_RC!"=="0" echo   winget finished with code !WINGET_RC! - checking whether Python is usable anyway...
+goto :eof
+
+:python_install_help
+echo.
+echo ====================================================
+echo   Python 3.12 is required but could not be installed automatically.
+echo ====================================================
+echo   1. Open https://www.python.org/downloads/release/python-3129/
+echo   2. Download "Windows installer - 64-bit"
+echo   3. Run it and TICK "Add python.exe to PATH" on the first screen
+echo   4. Click "Install Now", then run setup.bat again
+goto :eof
+
+:check_mod
+:: %1 = import name, %2 = display name
+"!VENV_PY!" -c "import %~1" >nul 2>&1
+if !errorlevel! neq 0 goto :check_mod_fail
+echo   [PASS] %~2
+goto :eof
+:check_mod_fail
+echo   [FAIL] %~2 could not be imported
+set "SETUP_OK=0"
+goto :eof

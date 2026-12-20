@@ -8,10 +8,20 @@ import sys
 from pathlib import Path
 import json
 
-_REPO_DIR = Path(__file__).resolve().parent.parent
+_HERE = Path(__file__).resolve().parent
+_REPO_DIR = _HERE.parent
 if str(_REPO_DIR) not in sys.path:
     sys.path.append(str(_REPO_DIR))
+if str(_HERE) not in sys.path:
+    sys.path.insert(0, str(_HERE))
 from paths import LINKS_FILE
+
+# Avoid UnicodeEncodeError on legacy (non-UTF-8) Windows consoles / redirected output
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(errors="replace")
+    except Exception:
+        pass
 
 def check_python_version():
     """Check Python version"""
@@ -29,7 +39,7 @@ def install_dependencies():
     """Install Python packages"""
     print("\n📦 Installing dependencies...")
     try:
-        subprocess.check_call([sys.executable, "-m", "pip", "install", "-q", "-r", "requirements.txt"])
+        subprocess.check_call([sys.executable, "-m", "pip", "install", "-q", "-r", str(_HERE / "requirements.txt")])
         print("   ✓ Packages installed")
         return True
     except Exception as e:
@@ -58,7 +68,7 @@ def check_google_chrome():
 def create_config_template():
     """Create config file if not exists"""
     print("\n⚙️  Checking configuration...")
-    config_path = Path("config.json")
+    config_path = _HERE / "config.json"
     
     if config_path.exists():
         print(f"   ✓ {config_path} exists")
